@@ -6,6 +6,7 @@ import os
 import re
 import shlex
 import shutil
+from collections.abc import Collection
 from dataclasses import dataclass, field
 
 from . import fresh, machine, trackers
@@ -99,6 +100,7 @@ RUNTIMES = {
     "rubygems": r"(?:ruby|puma|unicorn|passenger|rails|bundle)",
     "runtime": r"(?:python|node|php)",
 }
+KERNEL_FIX = "sudo apt update && sudo apt full-upgrade"
 WEB_ROOTS = ("/var/www", "/srv", "/usr/share/nginx", "/opt")
 
 
@@ -189,6 +191,9 @@ def series(name: str, version: str) -> str:
     return ".".join(version.split(".")[: 1 if name == "node" else 2])
 
 
+_ENV = re.compile(r".*/lib(?:64)?/python(\d+\.\d+)t?/(?:site|dist)-packages")
+
+
 def how_to_update(items: list[tuple[Copy, str]]) -> str:
     """
     The command of whatever manages these copies, which share one project or environment. Changing files behind
@@ -196,9 +201,11 @@ def how_to_update(items: list[tuple[Copy, str]]) -> str:
     """
     copy, target = items[0]
     root, quote = copy.root, shlex.quote
+    if not all(x.isprintable() for c, v in items for x in (c.root, c.path, c.name, v)):
+        return ""  # nobody should paste a name that was made to be more than a name
     wanted = {c.name.removeprefix("?:"): v for c, v in items}
     listed = ", ".join(f"{n} {v}" for n, v in list(wanted.items())[:4]) + (", ..." if len(wanted) > 4 else "")
-    needs = "   " + t("(needs {packages} or later)", packages=listed)
+    needs = "\n" + t("(needs {packages} or later)", packages=listed)  # on its own line: a command gets pasted
     names = " ".join(quote(n) for n in wanted)
     if found := re.search(r"/uv/tools/([^/]+)$", root):
         return f"uv tool upgrade {quote(found[1])}{needs}"
@@ -231,7 +238,7 @@ def how_to_update(items: list[tuple[Copy, str]]) -> str:
         if last:
             notes.append(t("(if there is nothing newer than {packages}, there is no fix yet: deactivate and delete it)",
                            packages=", ".join(last[:4]) + (", ..." if last[4:] else "")))  # fmt: skip
-        return f"{command}   " + " ".join(notes)
+        return "\n".join([command, *notes])
     if copy.ecosystem == "npm" and root.endswith("/lib"):
         tops = {c.path.removeprefix(f"{root}/node_modules/").split("/node_modules/")[0]: (c, v) for c, v in items}
         wants = [f"{top}@{v}" if top == c.name and len(items) == 1 else f"{top}@latest" for top, (c, v) in tops.items()]
@@ -245,16 +252,60 @@ def how_to_update(items: list[tuple[Copy, str]]) -> str:
     if copy.ecosystem == "composer":
         return f"cd {quote(root)} && composer update {names} --with-dependencies{needs}"
     if copy.ecosystem == "rubygems":
-        return f"gem update {names}   " + t("or bundle update in the project") + needs
+        return f"gem update {names}\n" + t("or bundle update in the project") + needs
     if copy.ecosystem == "pypi":
-        python = os.path.join(root, "bin", "python")
-        python = quote(python) if os.path.exists(python) else "python3"
-        return f"{python} -m pip install " + " ".join(quote(f"{n}>={v}") for n, v in wanted.items())
-    if len(wanted) > 1:
-        return f"cd {quote(root)} && npm audit fix{needs}"
+        return _pip(copy, " ".join(quote(f"{n}>={v}") for n, v in wanted.items())) or (
+            t("update the program that owns {folder}", folder=root) + needs
+        )
+    command = _node(copy, target, names, len(wanted) > 1)
+    return f"cd {quote(root)} && {command}{'' if command.startswith('npm install') else needs}"
+
+
+def _pip(copy: Copy, wants: str) -> str:
+    """The pip of the environment itself. "" when the folder is not one, such as copies inside another package."""
+    root, quote = copy.root, shlex.quote
+    if not (inside := _ENV.match(copy.path)):
+        return ""
+    python = os.path.join(root, "bin", "python")
+    if os.path.exists(os.path.join(root, "pyvenv.cfg")):
+        if os.path.isdir(os.path.join(inside[0], "pip")):
+            return f"{quote(python)} -m pip install {wants}"
+        return f"uv pip install --python {quote(python)} {wants}"  # uv makes environments without pip
+    version = inside[1]
+    managed = os.path.exists(f"/usr/lib/python{version}/EXTERNALLY-MANAGED")
+    if os.path.exists(f"{python}{version}"):  # a Python of its own, for example in /usr/local
+        return f"{'' if os.access(root, os.W_OK) else 'sudo '}{quote(python + version)} -m pip install {wants}"
+    if not os.path.exists(f"/usr/bin/python{version}"):
+        return ""
+    # Installed with the system's pip beside the system's own packages, so it is updated the same way.
+    allow = " --break-system-packages" if managed else ""
+    if root.endswith("/.local"):
+        return f"/usr/bin/python{version} -m pip install --user{allow} {wants}"
+    return f"sudo /usr/bin/python{version} -m pip install{allow} {wants}" if root == "/usr/local" else ""
+
+
+def _node(copy: Copy, target: str, names: str, several: bool) -> str:
+    """The command of the manager that made this node_modules folder; another one would build it anew."""
+
+    def there(*files: str) -> bool:
+        return any(os.path.exists(os.path.join(copy.root, f)) for f in files)
+
+    if there("pnpm-lock.yaml", "node_modules/.pnpm", "node_modules/.modules.yaml"):
+        return "pnpm audit --fix && pnpm install"
+    if there("bun.lock", "bun.lockb"):
+        return f"bun update {names}"
+    if there(".yarnrc.yml", "node_modules/.yarn-state.yml"):
+        return f"yarn up -R {names}"
+    if there("yarn.lock", "node_modules/.yarn-integrity"):
+        return f"yarn upgrade {names}"
+    if several:
+        return "npm audit fix"
     if copy.path.count("/node_modules/") > 1:
-        return f"cd {quote(root)} && npm ls {quote(copy.name)}   " + t("then update what brings it in") + needs
-    return f"cd {quote(root)} && npm install {quote(f'{copy.name}@{target}')}"
+        return f"npm ls {names}\n" + t("then update what brings it in")
+    folder = copy.path.split("/node_modules/", 1)[1]
+    return "npm install " + shlex.quote(
+        f"{folder}@{target}" if folder == copy.name else f"{folder}@npm:{copy.name}@{target}"
+    )
 
 
 # --- packages of a language --------------------------------------------------------------------------
@@ -269,8 +320,6 @@ def _same_project(copy: Copy, component: Component) -> bool | None:
 
 
 def judge_copy(copy: Copy, component: Component, m: Machine) -> Finding | None:
-    if not machine.read_version(copy):
-        return None
     f = Finding(copy.name.removeprefix("?:"), copy.path, copy.version or "?", "unknown", kind=copy.ecosystem,
                 image=m.image, root=copy.root)  # fmt: skip
     if copy.version is None:
@@ -406,7 +455,7 @@ def _state(entry: Installed, status: Status | None, tracker: Tracker | None, f: 
     if status.pro:
         f.pro = True
         f.why += " " + t("(only with Ubuntu Pro)")
-        f.fix = t("sudo pro attach (free for personal use), then: {command}", command=f.fix)
+        f.fix = f"sudo pro attach && {f.fix}\n" + t("(Ubuntu Pro is free for personal use)")
     return True
 
 
@@ -420,8 +469,8 @@ def _in_image(f: Finding, m: Machine) -> None:
 
 
 def image_fix(image: str) -> str:
-    return t("docker pull {image}, then recreate its containers; for an image you build yourself: docker build --pull",
-             image=shlex.quote(image))  # fmt: skip
+    note = t("(then recreate its containers; for an image you build yourself: docker build --pull)")
+    return f"docker pull {shlex.quote(image)}\n{note}"
 
 
 def judge_package(entry: Installed, status: Status | None, m: Machine, usage: bool = True) -> Finding:
@@ -444,6 +493,14 @@ def judge_package(entry: Installed, status: Status | None, m: Machine, usage: bo
             f.state, f.pids = "stale", [p.pid for p in stale]
             f.why += "; " + t("these processes started before that upgrade and may still use the old code")
             f.fix = t("restart: {names}", names=", ".join(sorted({p.name for p in stale})))
+        elif (
+            since
+            and machine.libraries(entry.binaries)
+            and any(p.libraries is None and p.started < since for p in m.procs)
+        ):
+            f.state = "unknown"
+            f.why += "; " + t("programs of other users that started before the upgrade could not be looked into: "
+                              "restart the computer, or run nopeday with sudo")  # fmt: skip
     return f
 
 
@@ -465,7 +522,7 @@ def judge_kernel(record: Record, m: Machine, answers: dict[str, Status]) -> Find
     if entry:
         found = judge_package(entry, answers.get(entry.source), m, usage=False)
         f.state, f.why, f.target = found.state, f"{entry.source}: {found.why}", found.target
-        f.fix = t("sudo apt update && sudo apt full-upgrade, then reboot") if found.fix else ""
+        f.fix = KERNEL_FIX + "\n" + t("(then reboot)") if found.fix else ""
         return f
     try:
         answer = kernel_status(m.kernel, record.kernel)
@@ -492,7 +549,7 @@ def _unmanaged(names: set[str]) -> list[str]:
     places = os.pathsep.join([os.environ.get("PATH", ""), "/usr/local/sbin", "/usr/local/bin", "/usr/sbin"])
     for name in sorted(names):
         path = shutil.which(name, path=places)
-        if path and not any(machine.run("dpkg", "-S", p) for p in (path, os.path.realpath(path))):
+        if path and not machine.owned(path):
             out.append(path)
     return out
 
@@ -528,12 +585,17 @@ def judge(record: Record, m: Machine) -> Report:
                 report.findings.append(finding)
     if here:
         labels = ", ".join(f"{c.name} ({c.ecosystem})" for c in here[:8]) + (", ..." if len(here) > 8 else "")
-        report.scope.append(t("installed copies of {names} under {folders}", names=labels,
-                              folders=", ".join(m.inventory.roots)))  # fmt: skip
-        report.gaps += inventory_gaps(m.inventory)
-        if m.inventory.unreadable:
-            report.scope.append(t("{count} folders could not be opened (they belong to someone else)",
-                                  count=m.inventory.unreadable))  # fmt: skip
+        folders = ", ".join(r for r in m.inventory.roots if r not in m.inventory.denied)
+        report.scope.append(t("installed copies of {names} under {folders}", names=labels, folders=folders))
+    known = bool(components or answers or is_kernel)
+    if here or not known:
+        report.gaps += inventory_gaps(m.inventory, {c.ecosystem for c in here})
+    # GitHub's list is a part of OSV's, so its silence matters only when nobody else knew the package.
+    needed = {"api.osv.dev", "cveawg.mitre.org"} | (set() if known else {"api.github.com"})
+    if missing := sorted(needed & record.silent):
+        report.gaps.append(
+            t("not every source answered, so something may be missing: {names}", names=", ".join(missing))
+        )
     _judge_system(report, m, answers, names, is_kernel)
     if is_kernel:
         report.findings.append(judge_kernel(record, m, answers))
@@ -580,10 +642,22 @@ def judge_image(record: Record, m: Machine, report: Report) -> None:
     report.gaps += [f"{m.image}: {e}" for e in m.errors]
 
 
-def inventory_gaps(inventory: Inventory) -> list[str]:
+_KIND = {".jar": "maven", ".war": "maven", "installed.json": "composer"}
+
+
+def inventory_gaps(inventory: Inventory, ecosystems: Collection[str] = ()) -> list[str]:
+    """What the search of the disk missed. With ecosystems, a damaged file of another kind does not count."""
     out = []
     if not inventory.complete:
         out.append(t("the disk search ran out of time; use --path for one folder, or raise --budget"))
+    if inventory.denied:
+        names = ", ".join(sorted(inventory.denied, key=len)[:4]) + (", ..." if len(inventory.denied) > 4 else "")
+        out.append(t("{count} folders could not be opened: {names}; "
+                     "with administrator rights (sudo) nopeday can look there", count=len(inventory.denied), names=names))  # fmt: skip
+    kinds = {p: next((k for end, k in _KIND.items() if p.endswith(end)), "") for p in inventory.unread}
+    if unread := sorted(p for p, kind in kinds.items() if not ecosystems or not kind or kind in ecosystems):
+        out.append(t("{count} files could not be read: {names}", count=len(unread),
+                     names=", ".join(unread[:4]) + (", ..." if len(unread) > 4 else "")))  # fmt: skip
     if inventory.skipped_mounts:
         out.append(t("not searched, because they are network or foreign disks: {names}",
                      names=", ".join(inventory.skipped_mounts[:4])))  # fmt: skip
@@ -592,6 +666,8 @@ def inventory_gaps(inventory: Inventory) -> list[str]:
 
 def system_gap(m: Machine) -> str:
     """Why the system packages say nothing here, or ""."""
+    if m.packages is None and m.system and m.system[0] in trackers.SUPPORTED:
+        return t("the list of installed system packages could not be read")
     if m.packages is None or m.system is None or m.system[0] not in trackers.SUPPORTED:
         return t("system packages of this distribution are not checked yet; Ubuntu, Debian and Alpine are")
     return ""

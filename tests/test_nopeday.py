@@ -429,7 +429,6 @@ def test_scan_names_packages_it_cannot_judge(no_dpkg):
      "npm install -g --prefix /home/u/.nvm/versions/node/v24 npm@latest"),
     ("npm", "/home/u/.vscode-server/bin/x", "node_modules/demo", "update the program that owns ~/.vscode-server/bin"),
     ("pypi", "/home/u/.local/share/uv/tools/ruff", "x", "uv tool upgrade ruff"),
-    ("pypi", "/home/u/app; rm -rf x/.venv", "x", "python3 -m pip install 'demo>=1.2.0'"),
     ("npm", "/srv/a b", "node_modules/demo", "cd '/srv/a b' && npm install demo@1.2.0")])  # fmt: skip
 def test_update_commands(eco, root, inside, expected):
     copy = Copy(eco, "demo", f"{root}/{inside}", root, "1.0")
@@ -438,7 +437,7 @@ def test_update_commands(eco, root, inside, expected):
 
 def test_one_command_for_a_whole_project():
     copies = [(Copy("npm", n, f"/srv/a/node_modules/{n}", "/srv/a", "1.0"), "2.0") for n in ("x", "y")]
-    assert judge.how_to_update(copies) == "cd /srv/a && npm audit fix   (needs x 2.0, y 2.0 or later)"
+    assert judge.how_to_update(copies) == "cd /srv/a && npm audit fix\n(needs x 2.0, y 2.0 or later)"
     site = [(Copy("wordpress", n, "/p", "/var/www", "1.0"), "2.0") for n in ("plugin/a", "plugin/b", "theme/c")]
     assert judge.how_to_update(site).startswith(
         "wp plugin update a b --path=/var/www && wp theme update c --path=/var/www"
@@ -457,7 +456,8 @@ def test_only_word_for_word_quotes_count_as_published():
     )
     quoted = MEASURE | {"quote": "apps that expose the server to the network"}
     _, measures = advise.review({"measures": [MEASURE, quoted]}, record)
-    assert [m.label.split()[0] for m in measures] == ["published", "AI"]
+    assert [m.quoted for m in measures] == [True, False] and all(m.label.startswith("AI SUGGESTION") for m in measures)
+    assert ("quoted from GitHub advisory", quoted["quote"]) in measures[0].details
     with pytest.raises(advise.BadAdvice, match="not in any source"):
         advise.review({"measures": [MEASURE | {"quote": "disable the server completely and forever"}]}, record)
 

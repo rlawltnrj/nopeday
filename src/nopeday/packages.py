@@ -1,4 +1,7 @@
-"""How each kind of package looks on a disk. Every reader returns what it is sure of and never raises."""
+"""
+How each kind of package looks on a disk. A reader returns what it is sure of, and raises Unreadable for a file that
+should have told more. Whoever calls it says so, because an unread list is not an empty one.
+"""
 
 from __future__ import annotations
 
@@ -6,12 +9,20 @@ import io
 import json
 import os
 import re
+import time
 import zipfile
+import zlib
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 MAX_TEXT = 200_000
 MAX_NESTED = 150_000_000
+MAX_JSON = 60_000_000
+
+
+class Unreadable(Exception):
+    pass
 
 
 @dataclass
@@ -26,8 +37,20 @@ class Copy:
     tested: str = ""  # the newest WordPress a plugin or theme says it was tested with, which tells its age
 
 
+def load_json(path: str) -> Any:
+    """Raises Unreadable, also for a pipe, a huge file or absurd nesting."""
+    try:
+        if not os.path.isfile(path) or os.path.getsize(path) > MAX_JSON:
+            raise Unreadable(path)
+        return json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError, RecursionError) as exc:
+        raise Unreadable(path) from exc
+
+
 def _read(path: str, limit: int = MAX_TEXT) -> str:
     try:
+        if not os.path.isfile(path):  # a pipe would wait forever
+            return ""
         with open(path, encoding="utf-8", errors="replace") as f:
             return f.read(limit)
     except OSError:
@@ -36,15 +59,15 @@ def _read(path: str, limit: int = MAX_TEXT) -> str:
 
 def composer(path: str) -> list[Copy]:
     """vendor/composer/installed.json of a PHP project."""
+    data = load_json(path)
     try:
-        data = json.loads(Path(path).read_text(encoding="utf-8"))
         entries = data.get("packages") if isinstance(data, dict) else data
         vendor = os.path.dirname(os.path.dirname(path))
         return [Copy("composer", str(p["name"]).lower(), os.path.join(vendor, str(p["name"])), os.path.dirname(vendor),
                      str(p.get("version") or "") or None)
                 for p in entries if isinstance(p, dict) and p.get("name")]  # fmt: skip
-    except (OSError, ValueError, TypeError, AttributeError):
-        return []
+    except (TypeError, AttributeError) as exc:
+        raise Unreadable(path) from exc
 
 
 HEADERS = ("*/include/python3*/patchlevel.h", "*/include/node/node_version.h", "*/php/main/php_version.h")
@@ -81,7 +104,7 @@ def _header(text: str, name: str) -> str | None:
     return m[1].strip() if m else None
 
 
-def wordpress(site: str) -> list[Copy]:
+def wordpress(site: str, unread: list[str]) -> list[Copy]:
     """WordPress itself, its plugins and its themes. The folder name is the name on wordpress.org."""
     version = re.search(r"\$wp_version\s*=\s*'([^']+)'", _read(os.path.join(site, "wp-includes/version.php")))
     out = [Copy("wordpress", "core", site, site, version[1] if version else None)]
@@ -89,7 +112,10 @@ def wordpress(site: str) -> list[Copy]:
         base = os.path.join(site, "wp-content", kind)
         try:
             entries = sorted(os.scandir(base), key=lambda e: e.name)
+        except FileNotFoundError:
+            continue
         except OSError:
+            unread.append(base)
             continue
         for e in entries:
             if kind == "plugins" and e.is_file() and e.name.endswith(".php") and e.name != "index.php":
@@ -99,6 +125,7 @@ def wordpress(site: str) -> list[Copy]:
                 try:
                     names = sorted(os.listdir(e.path), key=lambda n: (n != f"{e.name}.php", n))
                 except OSError:
+                    unread.append(e.path)
                     names = []
                 files = [os.path.join(e.path, n) for n in names if n.endswith(".php") or n == "style.css"]
             else:
@@ -120,7 +147,27 @@ def _properties(text: str) -> dict[str, str]:
     return {k.strip(): v.strip() for k, v in pairs}
 
 
-def java_archive(path: str, data: bytes | None = None, shown: str | None = None, depth: int = 0) -> list[Copy]:
+@dataclass
+class Effort:
+    """What one archive may cost. A few bytes can unpack to a lot, and jars can hold jars."""
+
+    deadline: float = float("inf")
+    bytes: int = 1_000_000_000
+
+    def spend(self, size: int) -> None:
+        self.bytes -= size
+        if self.bytes < 0 or time.monotonic() > self.deadline:
+            raise Unreadable("too large")
+
+
+def java_archive(
+    path: str,
+    unread: list[str],
+    effort: Effort,
+    data: bytes | None = None,
+    shown: str | None = None,
+    depth: int = 0,
+) -> list[Copy]:
     """
     The Maven packages in a .jar or .war, including jars packed inside it. A jar without Maven's own notes is
     known only by its file name; its group is then "?".
@@ -129,24 +176,39 @@ def java_archive(path: str, data: bytes | None = None, shown: str | None = None,
     out = []
     folders: set[str] = set()
     try:
+        if data is None and (not os.path.isfile(path) or not os.path.getsize(path)):
+            return []  # a folder or a pipe of that name, or an empty file made by a test
         with zipfile.ZipFile(io.BytesIO(data) if data is not None else path) as archive:
             for info in archive.infolist():
                 name = info.filename
                 if name.endswith(".class") and name.count("/") > 1:
                     folders.add("/".join(name.removeprefix("BOOT-INF/classes/").split("/")[:2]))
-                if (
-                    name.startswith("META-INF/maven/")
-                    and name.endswith("/pom.properties")
-                    and info.file_size < MAX_TEXT
-                ):
+                notes = name.startswith("META-INF/maven/") and name.endswith("/pom.properties")
+                if info.file_size >= (MAX_TEXT if notes else MAX_NESTED if name.endswith(".jar") else float("inf")):
+                    unread.append(f"{shown}!/{name}")
+                elif notes:
+                    effort.spend(info.file_size)
                     p = _properties(archive.read(info).decode("utf-8", "replace"))
                     if p.get("groupId") and p.get("artifactId"):
                         ident = f"{p['groupId']}:{p['artifactId']}"
                         out.append(Copy("maven", ident, shown, os.path.dirname(path), p.get("version")))
-                elif name.endswith(".jar") and depth < 2 and info.file_size < MAX_NESTED:
-                    out += java_archive(path, archive.read(info), f"{shown}!/{name}", depth + 1)
-    except (OSError, ValueError, zipfile.BadZipFile, RuntimeError, NotImplementedError, EOFError):
-        pass
+                elif name.endswith(".jar") and info.file_size:
+                    if depth >= 2:
+                        unread.append(f"{shown}!/{name}")
+                        continue
+                    effort.spend(info.file_size)
+                    out += java_archive(path, unread, effort, archive.read(info), f"{shown}!/{name}", depth + 1)
+    except (
+        OSError,
+        ValueError,
+        zipfile.BadZipFile,
+        zlib.error,
+        RuntimeError,
+        NotImplementedError,
+        EOFError,
+        Unreadable,
+    ):
+        unread.append(shown)
     own = os.path.basename(shown)
     if (m := re.fullmatch(r"(.+?)-(\d[\w.+-]*)\.(?:jar|war)", own)) and not any(
         c.path == shown and c.name.endswith(f":{m[1]}") for c in out

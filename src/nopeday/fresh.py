@@ -13,18 +13,21 @@ from __future__ import annotations
 import datetime as dt
 import io
 import json
+import os
 import re
 import zipfile
+import zlib
 from pathlib import Path
 from typing import Any
 
 from .machine import Copy, Inventory
 from .net import Client, SourceError
+from .packages import Unreadable, load_json
 from .record import Component, norm, ranges
 
 BASE = "https://github.com/CVEProject/cvelistV5/releases/download"
 LATEST = "https://api.github.com/repos/CVEProject/cvelistV5/releases?per_page=1"
-KEEP = 60 * 86400
+KEEP = 90 * 86400
 MAX_RECORD = 4_000_000
 _REPO = re.compile(r"github\.com[/:]([\w.-]+/[\w.-]+?)(?:\.git)?(?:[/#?\s\"'>]|$)", re.IGNORECASE)
 _REGISTRY = {
@@ -72,20 +75,24 @@ def _read(raw: bytes) -> list[dict[str, Any]]:
                     continue
                 try:
                     slim = _slim(json.loads(archive.read(info)))
-                except (ValueError, KeyError, TypeError, AttributeError):
+                except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
                     continue
                 if slim:
                     out.append(slim)
-    except (zipfile.BadZipFile, OSError) as exc:
+    except (zipfile.BadZipFile, zlib.error, OSError, RuntimeError, EOFError) as exc:
         raise SourceError(f"the daily CVE file could not be read ({type(exc).__name__})") from exc
     return out
 
 
+def kept(client: Client, date: dt.date) -> Path:
+    return client.cache / f"cves-{date}.json"
+
+
 def day(client: Client, date: dt.date) -> list[dict[str, Any]] | None:
     """The records published or changed on a finished day. None: the file is not there (yet)."""
-    kept = client.cache / f"cves-{date}.json"
+    file = kept(client, date)
     try:
-        return json.loads(kept.read_text())
+        return json.loads(file.read_text())
     except (OSError, ValueError):
         pass
     raw = client.fetch(f"{BASE}/cve_{date}_at_end_of_day/{date}_delta_CVEs_at_end_of_day.zip", ttl=0, timeout=60)
@@ -94,7 +101,7 @@ def day(client: Client, date: dt.date) -> list[dict[str, Any]] | None:
     records = _read(raw)
     # Only what was new around that day; the rest are old records with a changed word.
     records = [r for r in records if r["published"] >= str(date - dt.timedelta(days=2))]
-    client.keep(kept, json.dumps(records).encode())
+    client.keep(file, json.dumps(records).encode())
     return records
 
 
@@ -115,7 +122,7 @@ def repositories(copy: Copy) -> set[str]:
         return set()
     try:
         if copy.ecosystem == "npm":
-            data = json.loads(Path(copy.path, "package.json").read_text(encoding="utf-8"))
+            data = load_json(os.path.join(copy.path, "package.json"))
             text = " ".join(json.dumps(data.get(k)) for k in ("repository", "homepage", "bugs"))
             short = data.get("repository")
             short = short.get("url") if isinstance(short, dict) else short
@@ -125,7 +132,7 @@ def repositories(copy: Copy) -> set[str]:
             file = Path(copy.path, "METADATA" if copy.path.endswith(".dist-info") else "PKG-INFO")
             head = file.read_text(encoding="utf-8", errors="replace").split("\n\n", 1)[0]
             text = "\n".join(x for x in head.splitlines() if x.startswith(("Home-page:", "Project-URL:")))
-    except (OSError, ValueError, AttributeError):
+    except (OSError, Unreadable, AttributeError):
         return set()
     return {m.lower() for m in _REPO.findall(text)}
 

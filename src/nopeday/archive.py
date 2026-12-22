@@ -12,9 +12,10 @@ import os
 import sqlite3
 import time
 import zipfile
-from collections.abc import Iterable, Iterator
+import zlib
+from collections.abc import Callable, Iterable, Iterator
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
 
 from .net import Client, SourceError
 from .record import RUNTIMES, norm
@@ -22,6 +23,7 @@ from .record import RUNTIMES, norm
 URL = "https://storage.googleapis.com/osv-vulnerabilities/{}/all.zip"
 FILES = {"npm": "npm", "pypi": "PyPI", "composer": "Packagist", "maven": "Maven", "rubygems": "RubyGems",
          "wordpress": "WordPress", "runtime": "Bitnami"}  # fmt: skip
+T = TypeVar("T")
 MAX_AGE = 3 * 86400  # newer vulnerabilities are read from the daily lists
 MAX_ZIP = 1_500_000_000
 MAX_ENTRY = 20_000_000
@@ -105,7 +107,7 @@ def _build(source: Path, target: Path) -> None:
                         continue
                     try:
                         found = list(_slim(json.loads(archive.read(info))))
-                    except (ValueError, KeyError, TypeError, AttributeError):
+                    except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
                         continue
                     yield from ((key, json.dumps(entry, separators=(",", ":"))) for key, entry in found)
 
@@ -141,7 +143,7 @@ def prepare(client: Client, ecosystem: str) -> tuple[Path, str]:
         client.download(URL.format(FILES[ecosystem]), raw, MAX_ZIP)
         _build(raw, new)
         new.replace(path)
-    except (SourceError, OSError, zipfile.BadZipFile, sqlite3.Error) as exc:
+    except (SourceError, OSError, zipfile.BadZipFile, zlib.error, EOFError, RuntimeError, sqlite3.Error) as exc:
         if there:
             return path, f"{exc}; its list from {int(age // 86400)} days ago was used"
         raise SourceError(str(exc)) from exc
@@ -164,6 +166,20 @@ def look_up(path: Path, names: Iterable[str]) -> dict[str, list[dict[str, Any]]]
     return out
 
 
+def ask(client: Client, ecosystem: str, question: Callable[[Path], T]) -> tuple[T, str]:
+    """(answer, a warning or ""). A damaged database is thrown away and built once more."""
+    path, warning = prepare(client, ecosystem)
+    try:
+        return question(path), warning
+    except (sqlite3.Error, ValueError):
+        path.unlink(missing_ok=True)
+    path, warning = prepare(client, ecosystem)
+    try:
+        return question(path), warning
+    except (sqlite3.Error, ValueError) as exc:
+        raise SourceError(f"{path.name}: {type(exc).__name__}") from exc
+
+
 def artifacts(path: Path, names: set[str]) -> set[str]:
     """Full Maven names (group:artifact) in the archive for bare artifact names."""
     if not names:
@@ -177,7 +193,30 @@ def artifacts(path: Path, names: set[str]) -> set[str]:
 
 
 def merged(entries: list[dict[str, Any]]) -> list[list[dict[str, Any]]]:
-    """Entries about the same vulnerability together: GHSA-... and PYSEC-... often describe one CVE."""
+    """
+    Entries about the same vulnerability together: GHSA-... and PYSEC-... often describe one CVE. An entry that names
+    several CVEs ties them together although each has its own range; then every CVE with an entry of its own stands alone.
+    """
+    out = []
+    for group in _joined(entries):
+        cves = {e["id"]: {i for i in (e["id"], *e["aliases"]) if i.startswith("CVE-")} for e in group}
+        if len(set().union(*cves.values())) < 2:
+            out.append(group)
+            continue
+        single: dict[str, list[dict[str, Any]]] = {}
+        for e in group:
+            if len(cves[e["id"]]) == 1:
+                single.setdefault(*cves[e["id"]], []).append(e)
+        out += single.values()
+        for e in group:
+            left = cves[e["id"]] - single.keys()
+            if len(cves[e["id"]]) != 1 and (left or not cves[e["id"]]):
+                aliases = [i for i in e["aliases"] if not i.startswith("CVE-") or i in left]
+                out.append([e | {"aliases": aliases}])
+    return out
+
+
+def _joined(entries: list[dict[str, Any]]) -> list[list[dict[str, Any]]]:
     groups: list[tuple[set[str], list[dict[str, Any]]]] = []
     for entry in entries:
         ids = {entry["id"], *entry["aliases"]}

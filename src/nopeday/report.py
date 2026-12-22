@@ -50,7 +50,22 @@ def clean(text: str) -> str:
 
 
 def say(text: str = "", indent: str = "") -> None:
-    print(textwrap.indent(clean(text), indent))
+    """One line. A title or a file name with a line break in it must not look like a line of this program."""
+    start = len(text) - len(text.lstrip("\n"))
+    print("\n" * start + indent + " ".join(clean(text[start:]).split("\n")))
+
+
+def say_text(text: str, indent: str = "", mark: str = "") -> None:
+    """Many lines. With a mark, somebody else's words stay recognisable on every line."""
+    print(textwrap.indent(clean(text), indent + mark, lambda line: True))
+
+
+def say_fix(command: str, indent: str = "") -> None:
+    """The command stands alone on its line, so that it can be pasted; what there is to know about it follows."""
+    first, *notes = command.split("\n")
+    say(t("fix: {command}", command=first), indent)
+    for note in notes:
+        say(note, indent + "  ")
 
 
 def _few(names: list[str], limit: int = 4) -> str:
@@ -90,7 +105,7 @@ def show(record: Record, report: judge.Report, limit: int) -> None:
             if f.pids:
                 say(t("processes: {pids}", pids=", ".join(map(str, f.pids[:8]))), "    ")
             if f.fix:
-                say(t("fix: {command}", command=f.fix), "    ")
+                say_fix(f.fix, "    ")
         if len(items) > limit:
             say("  " + t("... and {count} more; use --all", count=len(items) - limit))
     _gaps(report.gaps)
@@ -98,7 +113,7 @@ def show(record: Record, report: judge.Report, limit: int) -> None:
         say("\n" + t("Until it is patched (published advice, not tested here):"))
         for s in record.stopgaps:
             say(f"[{s.source}] {s.url}")
-            say(s.text[:1500], "    ")
+            say_text(s.text[:1500], "    ", "| ")
         if not record.stopgaps:
             say("- " + t("no source publishes a workaround"))
     say("\n" + t("Looked at:"))
@@ -186,9 +201,9 @@ def _project(items: list[Hit]) -> None:
             say(t("... and {count} more", count=len(parts) - 4), "      ")
     odd = next((h for h in items if h.malicious), None)
     if odd:
-        say(t("fix: {command}", command=odd.finding.fix), "    ")
-    if fixes:
-        say(t("fix: {command}", command=judge.how_to_update(fixes)), "    ")
+        say_fix(odd.finding.fix, "    ")
+    if fixes and (command := judge.how_to_update(fixes)):
+        say_fix(command, "    ")
     elif first.state == "unknown":
         say(first.why, "    ")
     if fixes and (
@@ -202,8 +217,10 @@ def _package(items: list[Hit]) -> None:
     say(f"- {f.what} {f.version}{' -> ' + f.target if f.target else ''}  [{_flags(items)}]")
     say(f"{_few(_ids(items))}{': ' + items[0].title if items[0].title else ''}", "    ")
     say(f.where, "    ")
-    if f.fix or f.state == "unknown":
-        say(t("fix: {command}", command=f.fix) if f.fix else f.why, "    ")
+    if f.fix:
+        say_fix(f.fix, "    ")
+    elif f.state == "unknown":
+        say(f.why, "    ")
     unfixed = [h.ids[0] for h in items if h.finding.state == "vulnerable" and not h.finding.fix]
     if f.fix and unfixed:
         say(t("no fixed version yet for {names}", names=_few(list(dict.fromkeys(unfixed)))), "    ")
@@ -226,10 +243,9 @@ def _tier(title: str, tier: str, found: list[Hit], limit: int) -> None:
     if system:
         free = sum(not all(h.finding.pro for h in b) for b in system)
         say("- " + t("system packages: {names}", names=_few([b[0].finding.what for b in system], limit)))
-        text = t("fix: {command}", command=_upgrade(system[0][0].finding))
+        say_fix(_upgrade(system[0][0].finding), "    ")
         if free < len(system):
-            text += "   " + t("({count} of them need Ubuntu Pro)", count=len(system) - free)
-        say(text, "    ")
+            say(t("({count} of them need Ubuntu Pro)", count=len(system) - free), "      ")
     rest = [b for b in blocks if b not in system]
     for b in rest[:limit]:
         _block(b)
@@ -259,7 +275,7 @@ def _images(result: Scan, hits: list[Hit], limit: int) -> None:
               system=waiting.get(name, 0), other=len(packages)), "    ")  # fmt: skip
         if known := _ids([h for h in items if h.exploited]):
             say(t("exploited in the wild") + ": " + _few(known), "    ")
-        say(t("fix: {command}", command=judge.image_fix(name)), "    ")
+        say_fix(judge.image_fix(name), "    ")
     if len(names) > limit:
         say("  " + t("... and {count} more; use --all", count=len(names) - limit))
 
@@ -275,7 +291,7 @@ def show_scan(result: Scan, hits: list[Hit], new_only: bool, limit: int) -> None
             t("{count} known vulnerabilities concern this machine; urgent places: {urgent}", count=count, urgent=urgent)
         )
     if not hits:
-        _gaps(result.gaps)  # "0" must not be read as "all is well"
+        _gaps(result.gaps + result.lasting)  # "0" must not be read as "all is well"
     here = [h for h in hits if not h.finding.image]
     # What is waiting in an urgent place is fixed by the same command, so it is said there and only once.
     places = {_place(h) for h in here if h.tier == "urgent"}
@@ -293,7 +309,7 @@ def show_scan(result: Scan, hits: list[Hit], new_only: bool, limit: int) -> None
               count=len({c for _, cves in own.values() for c in cves})))  # fmt: skip
         if pro := sum(f.pro for f, _ in own.values()):
             say(t("{count} of them need Ubuntu Pro (free for personal use).", count=pro))
-        say(t("fix: {command}", command=_upgrade(next(iter(own.values()))[0])))
+        say_fix(_upgrade(next(iter(own.values()))[0]))
     if minor := len({h.ids[0] for h in here if h.tier == "minor"}):
         say(t("{count} more have no fix yet and are minor or not in use (--json lists them).", count=minor))
     if result.older_unfixed:
@@ -304,5 +320,5 @@ def show_scan(result: Scan, hits: list[Hit], new_only: bool, limit: int) -> None
     for n in result.notes:
         say(f"* {n}")
     if hits:
-        _gaps(result.gaps)
+        _gaps(result.gaps + result.lasting)
     say("\n" + t("Compared on this computer: {list}", list=", ".join(f"{k}: {n}" for k, n in result.examined.items())))

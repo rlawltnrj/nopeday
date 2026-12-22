@@ -320,7 +320,7 @@ def saved(*layers):
 
 def unpacked(tmp_path, *layers):
     (tmp_path / "store").mkdir()
-    files = images._unpack(io.BytesIO(saved(*layers)), tmp_path / "store")
+    files = images._unpack(io.BytesIO(saved(*layers)), tmp_path / "store", set()).files
     return images._contents(files, tmp_path)
 
 
@@ -354,7 +354,7 @@ def test_a_cut_off_image_is_an_error(tmp_path):
     (tmp_path / "store").mkdir()
     raw = saved(layer(ALPINE))
     with pytest.raises((images.ImageError, tarfile.TarError, OSError)):
-        images._unpack(io.BytesIO(raw[: len(raw) // 3]), tmp_path / "store")
+        images._unpack(io.BytesIO(raw[: len(raw) // 3]), tmp_path / "store", set())
 
 
 def test_findings_in_an_image(tmp_path, capsys):
@@ -406,7 +406,7 @@ def test_every_text_is_translated(code):
     assert sorted(catalog.keys() - texts()) == [], "no longer used"
     for text, shown in catalog.items():
         assert fields(text) == fields(shown), text
-        for command in re.findall(r"nopeday \w+|--[a-z]\w+|wsl --\w+|docker \w+(?: --\w+)?|sudo [\w -]+", text):
+        for command in re.findall(r"nopeday (?:check|scan|last|watch|schedule|advise|usage)\b|--[a-z]\w+|wsl --\w+|docker \w+(?: --\w+)?|sudo [\w -]+", text):
             assert command.strip() in shown, text
 
 
@@ -428,12 +428,13 @@ def test_braces_in_public_text_are_only_text():
     assert lang.t("{0.__class__} {x}") == "{0.__class__} {x}"
 
 
-def test_packages_module_never_raises(tmp_path):
-    for name in ("installed.json", "a-1.0.jar", "x.gemspec"):
-        write(tmp_path / name, "[1, {}]")
-    assert packages.composer(str(tmp_path / "installed.json")) == []
+def test_odd_files_are_named_and_never_end_the_search(tmp_path):
+    write(tmp_path / "vendor/composer/installed.json", "[1, {}]")
+    write(tmp_path / "bad/composer/installed.json", '{"packages": 5}')
+    write(tmp_path / "a-1.0.jar", "no zip")
     assert packages.gem(str(tmp_path / "x.gemspec")) is None
-    assert packages.java_archive(str(tmp_path / "missing.jar")) == []
+    found = machine.inventory([str(tmp_path)])
+    assert sorted(os.path.basename(p) for p in found.unread) == ["a-1.0.jar", "installed.json"]
 
 
 # --- Python, Node.js and PHP themselves
@@ -453,7 +454,7 @@ def test_runtimes(tmp_path):
     found = {h.finding.what: (h.ids[0], h.finding.version, h.finding.target) for h in result.hits}
     assert found == {"node": (CVE, "24.1.0", "24.2.0"), "python": (OTHER, "3.12.3", "")}
     fixes = {h.finding.what: h.finding.fix for h in result.hits}
-    assert fixes["node"].startswith("nvm install 24 ") and not fixes["python"]
+    assert fixes["node"].startswith("nvm install 24\n") and not fixes["python"]
 
 
 def test_check_asks_for_the_runtime_a_record_names(tmp_path):
@@ -499,7 +500,7 @@ def test_a_series_without_support_is_said(tmp_path):
 def test_an_unsupported_distribution_is_never_just_zero(tmp_path, capsys):
     client = Fake({"known_exploited": {"vulnerabilities": []}})
     result = scan.scan(client, box(tmp_path, packages=None, system=("fedora", "43")), 14, today=TODAY)
-    assert any("this distribution" in g for g in result.gaps)
+    assert any("this distribution" in g for g in result.lasting)
     report.show_scan(result, result.hits, False, 8)
     lines = capsys.readouterr().out.splitlines()
     assert lines[0].startswith("0 known") and "Not checked:" in lines[1:4]

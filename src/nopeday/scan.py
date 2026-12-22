@@ -11,10 +11,11 @@ import datetime as dt
 import json
 import os
 import re
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
 
 from . import archive, fresh, judge, machine, trackers
 from .lang import t
@@ -22,6 +23,7 @@ from .net import Client, SourceError
 from .record import Collector, Record
 from .ubuntu import Status
 
+T = TypeVar("T")
 KEV = "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json"
 WORDPRESS = "https://api.wordpress.org/core/stable-check/1.0/"
 FRESH_DAYS = 14
@@ -75,7 +77,8 @@ class Scan:
     same_name: list[str] = field(default_factory=list)  # new records that only share a name with a package here
     examined: dict[str, int] = field(default_factory=dict)
     images: list[str] = field(default_factory=list)
-    gaps: list[str] = field(default_factory=list)
+    gaps: list[str] = field(default_factory=list)  # what a source or an error kept from being checked this time
+    lasting: list[str] = field(default_factory=list)  # what cannot be checked here, today or tomorrow
     notes: list[str] = field(default_factory=list)
 
 
@@ -95,6 +98,8 @@ def _record(entries: list[dict[str, Any]], reader: Collector) -> tuple[Record, l
         record.title = record.title or " ".join(str(e["summary"]).split())
         record.severity = record.severity or str(e["severity"])
         record.published = min(filter(None, (record.published, str(e["published"]))), default="")
+    if sum(i.startswith("CVE-") for i in ids) > 1:
+        record.cve = None  # it cannot be told which of them this range belongs to, so the entry goes by its own ID
     return record, ids if record.cve else [entries[0]["id"], *(i for i in ids if i != entries[0]["id"])]
 
 
@@ -109,7 +114,7 @@ def _judge_record(
                     continue
                 if record.malicious and f.state == "vulnerable":
                     f.fix = t("remove it, then change every password and key that this computer could read")
-                shown = [i for i in ids if i.startswith("CVE-")] or ids[:1]
+                shown = [i for i in ids if i.startswith("CVE-") or i == ids[0]]
                 scan.hits.append(Hit(shown, record.title, record.severity, record.published, _added(kev, ids), f,
                                      [s.text for s in record.stopgaps],
                                      record.malicious and f.state == "vulnerable"))  # fmt: skip
@@ -125,15 +130,17 @@ def _known(client: Client, machines: list[judge.Machine], kev: dict[str, dict], 
     read: dict[str, bool] = {}
 
     def load(ecosystem: str) -> dict[str, list[dict]]:
-        try:
-            path, warning = archive.prepare(client, ecosystem)
-            if warning:
-                scan.gaps.append(warning)
+        def question(path: Path) -> dict[str, list[dict]]:
             wanted = names[ecosystem]
             if ecosystem == "maven":  # a jar without notes is known by its file name alone
                 loose = {n.removeprefix("?:") for n in wanted if n.startswith("?:")}
                 wanted = {n for n in wanted if not n.startswith("?:")} | archive.artifacts(path, loose)
-            found = archive.look_up(path, sorted(wanted))
+            return archive.look_up(path, sorted(wanted))
+
+        try:
+            found, warning = archive.ask(client, ecosystem, question)
+            if warning:
+                scan.gaps.append(warning)
         except SourceError as exc:
             scan.gaps.append(t("the list of known vulnerabilities for {name} could not be read: {error}",
                                name=ecosystem, error=exc))  # fmt: skip
@@ -212,11 +219,14 @@ def _new_advisories(
 
 
 def _new_records(
-    client: Client, machines: list[judge.Machine], since: dt.date, today: dt.date, kev: dict[str, dict], scan: Scan
+    client: Client, machines: list[judge.Machine], today: dt.date, kev: dict[str, dict], scan: Scan
 ) -> None:
     """New CVE records that the package databases do not have yet."""
-    first = max(since, today - dt.timedelta(days=FRESH_DAYS))
+    first = today - dt.timedelta(days=FRESH_DAYS)
     days = [first + dt.timedelta(days=n) for n in range((today - first).days)]
+    # What an earlier scan found must not disappear while its record is still the only source.
+    older = [first - dt.timedelta(days=n) for n in range(1, fresh.KEEP // 86400 - (today - first).days)]
+    days += [d for d in older if fresh.kept(client, d).exists()]
 
     def load(date: dt.date | None) -> list[dict]:
         try:
@@ -232,7 +242,7 @@ def _new_records(
 
     with ThreadPoolExecutor(4) as pool:
         lists = list(pool.map(load, [*days, None]))
-    scan.records = {r["id"]: r for page in lists for r in page if r["published"] >= str(since)}
+    scan.records = {r["id"]: r for page in lists for r in page}
     for m in machines:
         names = fresh.by_name(m.inventory)
         for cve, record in scan.records.items():
@@ -248,7 +258,7 @@ def _new_records(
                         title = record["title"] or record["text"][:140]
                         scan.hits.append(Hit([cve], title, record["severity"], record["published"], _added(kev, [cve]),
                                              f, record["workarounds"]))  # fmt: skip
-    scan.examined[t("new CVE records")] = len(scan.records)
+    scan.examined[t("new CVE records since {date}", date=min([*days, first]))] = len(scan.records)
 
 
 def _wordpress_core(client: Client, machines: list[judge.Machine], scan: Scan) -> None:
@@ -271,6 +281,10 @@ def _wordpress_core(client: Client, machines: list[judge.Machine], scan: Scan) -
     except SourceError as exc:
         scan.gaps.append(t("which WordPress versions are safe could not be read: {error}", error=exc))
         return
+    for m, copy in sites:
+        if copy.version is None:
+            site = f"{m.image}: {copy.root}" if m.image else copy.root
+            scan.gaps.append(t("the version of the WordPress in {site} could not be read", site=site))
     latest = next((v for v, state in known.items() if state == "latest"), "")
     for m, copy in sites:
         if known.get(copy.version or "") != "insecure":
@@ -290,6 +304,9 @@ def _system(m: judge.Machine, since: dt.date, kev: dict[str, dict], scan: Scan) 
     count = idle_kernels = 0
     foreign: list[str] = []
     running_kernel = None if m.image else machine.kernel_package(m.kernel, m.packages)
+    if not running_kernel and not m.image and "microsoft" not in m.kernel.lower():
+        scan.gaps.append(t("the running kernel {version} is not a package of {distribution}, so it was not checked",
+                           version=m.kernel, distribution=tracker.distribution))  # fmt: skip
 
     def published(cve: str) -> str:
         own = str((tracker.cves.get(cve) or {}).get("published_at") or "")[:10]
@@ -357,7 +374,7 @@ def _system_hits(m, entry, group, waiting, kernel, since, kev, published, recent
     if kernel:
         finding.running, finding.kind, finding.pids = True, "kernel", []
         finding.where = t("the running kernel, {version}", version=m.kernel)
-        finding.fix = finding.fix and t("sudo apt update && sudo apt full-upgrade, then reboot")
+        finding.fix = finding.fix and judge.KERNEL_FIX + "\n" + t("(then reboot)")
     if waiting:
         label = f"{m.image}: " if m.image else ""
         scan.updates[f"{label}{entry.source} {entry.version}"] = (finding, [c for c, _ in group])
@@ -440,6 +457,16 @@ def _upkeep(m: judge.Machine, today: dt.date, scan: Scan) -> None:
                             "vulnerabilities are not in the lists)", name=name, old=old, new=new))  # fmt: skip
 
 
+def _stage(out: Scan, part: Callable[..., T], *args: Any) -> T | None:
+    """Unexpected data must cost one part of the scan, not all of it, and must be said."""
+    try:
+        return part(*args)
+    except Exception as exc:
+        out.gaps.append(t("an unexpected error stopped one part of the check ({error}); please report it",
+                          error=f"{part.__name__.strip('_')}: {type(exc).__name__}"))  # fmt: skip
+        return None
+
+
 def scan(
     client: Client, m: judge.Machine, days: int, images: list[judge.Machine] | None = None, today: dt.date | None = None
 ) -> Scan:
@@ -448,24 +475,24 @@ def scan(
     out = Scan(str(since))
     machines = [m, *(images or [])]
     out.images = [i.image for i in images or []]
-    for each in machines:
-        out.gaps += [f"{each.image}: {e}" if each.image else e for e in each.errors]
+    out.gaps += m.errors
+    out.lasting += [f"{i.image}: {e}" for i in images or [] for e in i.errors]
     kev: dict[str, dict] = {}
     try:
         data = client.get(KEV) or {}
         kev = {str(v["cveID"]): v for v in data.get("vulnerabilities") or [] if v["dateAdded"]}
     except (SourceError, KeyError, TypeError, AttributeError) as exc:
         out.gaps.append(t("the list of exploited vulnerabilities could not be read: {error}", error=exc))
-    read = _known(client, machines, kev, out)
+    read = _stage(out, _known, client, machines, kev, out) or {}
     needed = {e for x in machines for e, _ in x.inventory.copies} & archive.FILES.keys()
     # The archives are at most a few days old. Without them, the new advisories of the whole period count.
     first = since if needed - read.keys() else max(since, today - dt.timedelta(days=archive.MAX_AGE // 86400 + 1))
-    _new_advisories(client, machines, first, today, kev, out)
-    _new_records(client, machines, since, today, kev, out)
-    _wordpress_core(client, machines, out)
+    _stage(out, _new_advisories, client, machines, first, today, kev, out)
+    _stage(out, _new_records, client, machines, today, kev, out)
+    _stage(out, _wordpress_core, client, machines, out)
     if gap := judge.system_gap(m):
-        out.gaps.append(gap)
-    count = _system(m, since, kev, out)
+        out.lasting.append(gap)
+    count = _stage(out, _system, m, since, kev, out) or 0
     groups: dict[tuple[str, str], list[judge.Machine]] = {}
     for image in images or []:
         if image.system and image.packages:
@@ -479,13 +506,13 @@ def scan(
             continue
         for image in same:
             image.tracker = tracker
-            count += _system(image, since, kev, out)
+            count += _stage(out, _system, image, since, kev, out) or 0
             image.tracker = None
     out.examined[t("security entries for system packages")] = count
-    _wsl_kernel(client, m, out)
-    _upkeep(m, today, out)
-    _old_runtimes(machines, today, out)
-    out.gaps += judge.inventory_gaps(m.inventory)
+    _stage(out, _wsl_kernel, client, m, out)
+    _stage(out, _upkeep, m, today, out)
+    _stage(out, _old_runtimes, machines, today, out)
+    out.lasting += judge.inventory_gaps(m.inventory)
     out.hits.sort(key=Hit.order)
     return out
 

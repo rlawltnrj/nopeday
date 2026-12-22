@@ -50,6 +50,8 @@ def cmp_pep440(a: str, b: str) -> int:
         va, vb = Version(a), Version(b)
     except InvalidVersion as exc:
         raise BadVersion(str(exc)) from exc
+    if (va.local is None) != (vb.local is None):  # 2.10.0+cu121 is a build of 2.10.0, as an advisory means it
+        va, vb = Version(va.public), Version(vb.public)
     return (va > vb) - (va < vb)
 
 

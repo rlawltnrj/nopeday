@@ -31,11 +31,12 @@ class Component:
     sources: set[str] = field(default_factory=set)
     unreadable: bool = False  # a range could not be understood
     unreviewed: list[list[Constraint]] = field(default_factory=list)  # typed by the project, used only alone
+    unclear: bool = False  # one of those could not be understood
 
     def settle(self) -> None:
         """A reviewed range beats the free text of the project's advisory; that one counts only on its own."""
-        if self.unreviewed and not (self.ranges or self.exact):
-            self.ranges = self.unreviewed
+        if (self.unreviewed or self.unclear) and not (self.ranges or self.exact):
+            self.ranges, self.unreadable = self.unreviewed, self.unreadable or self.unclear
 
 
 @dataclass
@@ -63,6 +64,7 @@ class Record:
     texts: list[Text] = field(default_factory=list)
     stopgaps: list[Text] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
+    silent: set[str] = field(default_factory=set)  # hosts that gave no answer
     rejected: bool = False
     malicious: bool = False  # the package itself is the attack
 
@@ -99,8 +101,14 @@ def ranges(product: dict[str, Any]) -> tuple[list[list[Constraint]], bool]:
                 out.append([*low, *high])
         except BadVersion:
             clear = False
-    if product.get("defaultStatus") == "affected" and not out:
-        clear = False
+    if product.get("defaultStatus") == "affected":
+        # Everything is affected except what is listed. "From 2.0 on it is fixed" can be read; more than that is not tried.
+        safe = [v for v in product.get("versions") or [] if isinstance(v, dict) and v.get("status") == "unaffected"]
+        start = str(safe[0].get("version") or "") if len(safe) == 1 else ""
+        if start[:1].isdigit() and "*" in (safe[0].get("lessThan"), safe[0].get("lessThanOrEqual")):
+            out.append([("<", start)])
+        else:
+            clear = False
     return out, clear and bool(out)
 
 
@@ -152,6 +160,7 @@ class Collector:
             return self.client.get(url)
         except SourceError as exc:
             record.errors.append(str(exc))
+            record.silent.add(url.split("/")[2])
             return None
 
     def _component(self, record: Record, ecosystem: str, name: str, source: str) -> Component:
@@ -186,6 +195,7 @@ class Collector:
                 (comp.ranges if reviewed else comp.unreviewed).append(constraints)
             except BadVersion:
                 comp.unreadable |= reviewed
+                comp.unclear |= not reviewed
 
     def _osv(self, record: Record, data: dict) -> None:
         if data.get("withdrawn"):
@@ -330,6 +340,7 @@ class Collector:
                 got[name] = self.client.get(urls[name], timeout=10 if name == "ubuntu" else None)
             except SourceError as exc:
                 record.errors.append(str(exc))
+                record.silent.add(urls[name].split("/")[2])
 
         with ThreadPoolExecutor(len(urls)) as pool:
             list(pool.map(load, urls))

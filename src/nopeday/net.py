@@ -16,6 +16,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+import zlib
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -104,7 +105,7 @@ class Client:
                     t("{host} answers no more requests for now; try again in an hour", host=host)
                 ) from exc
             raise SourceError(f"{host} answered HTTP {exc.code}") from exc
-        except (OSError, ValueError, http.client.HTTPException) as exc:
+        except (OSError, ValueError, EOFError, zlib.error, http.client.HTTPException) as exc:
             raise SourceError(f"{host}: {type(exc).__name__}") from exc
         if len(raw) > MAX_PLAIN:
             raise SourceError(f"{host} sent too much data")
@@ -143,7 +144,7 @@ class Client:
         except OSError:
             pass
 
-    def tidy(self, older_than: float = 40 * 86400) -> None:
+    def tidy(self, older_than: float = 100 * 86400) -> None:
         """Delete this program's own old cache files."""
         for path in self.cache.glob("*"):
             kept_long = re.fullmatch(r"cves-[\d-]{10}\.json|image-[0-9a-f]+\.json|osv-\w+\.sqlite", path.name)
@@ -160,5 +161,5 @@ class Client:
         raw = self.fetch(url, ttl, timeout)
         try:
             return None if raw is None else json.loads(raw)
-        except ValueError as exc:
+        except (ValueError, RecursionError) as exc:
             raise SourceError(f"{urlsplit(url).hostname} sent something that is not JSON") from exc

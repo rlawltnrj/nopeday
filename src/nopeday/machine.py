@@ -6,12 +6,12 @@ import csv
 import datetime as dt
 import gzip
 import ipaddress
-import json
 import os
 import re
 import subprocess
 import time
 from collections import defaultdict
+from collections.abc import Callable, Iterable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -26,7 +26,7 @@ MANY_PACKAGES = re.compile(r"-(?:headers|libc-dev|tools|doc|source|buildinfo)\b|
 
 def run(*args: str) -> str | None:
     try:
-        done = subprocess.run(args, capture_output=True, text=True, timeout=30, check=False,
+        done = subprocess.run(args, capture_output=True, text=True, errors="replace", timeout=30, check=False,
                               env={**os.environ, "LC_ALL": "C"})  # fmt: skip
     except (OSError, subprocess.SubprocessError):
         return None
@@ -73,17 +73,35 @@ def _libraries(maps: str) -> set[str]:
     return {p for p in paths if ".so" in p}
 
 
+# The processes of a container, not the service that starts containers (docker.service).
+_CONTAINER = re.compile(r"(?:docker|libpod|containerd|crio)[-/][0-9a-f]{12}|/kubepods|/lxc[./]")
+
+
+def _in_container(cgroup: Path) -> bool:
+    try:
+        return bool(_CONTAINER.search(cgroup.read_text(errors="replace")))
+    except OSError:
+        return False
+
+
 def processes(proc: str = "/proc") -> list[Process]:
     sockets: dict[str, tuple[str, int]] = {}
-    for table in ("tcp", "tcp6"):
+    try:
+        temporary = int(Path(proc, "sys/net/ipv4/ip_local_port_range").read_text().split()[0])
+    except (OSError, ValueError, IndexError):
+        temporary = 32768
+    for table in ("tcp", "tcp6", "udp", "udp6"):
         try:
             lines = Path(proc, "net", table).read_text().splitlines()[1:]
         except OSError:
             continue
         for line in lines:
             f = line.split()
-            if len(f) > 9 and f[3] == "0A":
-                sockets[f[9]] = _address(f[1])
+            if len(f) > 9 and f[3] == ("07" if table.startswith("udp") else "0A"):
+                address = _address(f[1])
+                # UDP has no "listening": a program that only asks others gets a high port that is given back.
+                if not table.startswith("udp") or 0 < address[1] < temporary:
+                    sockets[f[9]] = address
     try:
         boot = next(int(line.split()[1]) for line in Path(proc, "stat").read_text().splitlines()
                     if line.startswith("btime"))  # fmt: skip
@@ -91,6 +109,7 @@ def processes(proc: str = "/proc") -> list[Process]:
         boot = 0
     tick = os.sysconf("SC_CLK_TCK")
     out = []
+    apart = not _in_container(Path(proc, "self", "cgroup"))  # otherwise they are the processes of this very place
     for entry in Path(proc).iterdir():
         if not entry.name.isdigit():
             continue
@@ -98,9 +117,11 @@ def processes(proc: str = "/proc") -> list[Process]:
             args = [a.decode("utf-8", "replace") for a in (entry / "cmdline").read_bytes().split(b"\0") if a]
             if not args:
                 continue  # kernel thread
-            stat = (entry / "stat").read_text()
+            stat = (entry / "stat").read_bytes().decode("utf-8", "replace")
         except OSError:
             continue
+        if apart and _in_container(entry / "cgroup"):
+            continue  # its files are those of an image, which is judged on its own
         after = stat.rsplit(")", 1)[1].split()
         p = Process(int(entry.name), stat.split("(", 1)[1].rsplit(")", 1)[0], args, boot + int(after[19]) / tick,
                     None, None)  # fmt: skip
@@ -131,11 +152,17 @@ class Inventory:
     copies: dict[tuple[str, str], list[Copy]] = field(default_factory=lambda: defaultdict(list))
     roots: list[str] = field(default_factory=list)
     cached: int = 0
-    unreadable: int = 0
+    denied: list[str] = field(default_factory=list)  # folders of someone else
+    unread: list[str] = field(default_factory=list)  # files that should have told what is installed
     complete: bool = True
     skipped_mounts: list[str] = field(default_factory=list)
 
     def add(self, copy: Copy) -> None:
+        try:
+            f"{copy.name}{copy.version}".encode()
+        except UnicodeEncodeError:  # no package has such a name, and no list could be asked for it
+            self.unread.append(copy.path)
+            return
         self.copies[copy.ecosystem, copy.name].append(copy)
 
 
@@ -153,9 +180,20 @@ def _mounts() -> list[tuple[str, str]]:
     return [(re.sub(r"\\(\d{3})", lambda m: chr(int(m[1], 8)), r[1]), r[2]) for r in rows]
 
 
+_NOT_DATA = ("/usr", "/etc", "/proc", "/sys", "/dev", "/bin", "/sbin", "/lib", "/run", "/boot")
+
+
+def _within(path: str, folders: Iterable[str]) -> bool:
+    return any(path == f or path.startswith(f.rstrip("/") + "/") for f in folders)
+
+
 def _units(roots: list[str], found: Inventory) -> list[str]:
-    """Folders that are searched side by side: the children of each root, and local disks mounted below."""
+    """
+    Folders that are searched side by side: the children of each root, local disks mounted below, and folders
+    elsewhere that a child only links to, as in /var/www/shop -> /data/shop.
+    """
     units = []
+    linked = set()
     for root in roots:
         level = [root]
         for _ in range(2 if root == "/home" else 1):
@@ -163,14 +201,26 @@ def _units(roots: list[str], found: Inventory) -> list[str]:
             for d in level:
                 try:
                     with os.scandir(d) as entries:
-                        deeper += [e.path for e in entries if e.is_dir(follow_symlinks=False)]
+                        for e in entries:
+                            if e.is_dir(follow_symlinks=False):
+                                deeper.append(e.path)
+                            elif e.is_symlink() and os.path.isdir(e.path):
+                                linked.add(os.path.realpath(e.path))
                 except OSError:
-                    found.unreadable += 1
+                    found.denied.append(d)
             level = deeper
         units += level
     kinds = dict(_mounts())
     below = {m for m in kinds if any(m.startswith(r.rstrip("/") + "/") for r in roots)}
     found.skipped_mounts = sorted(m for m in below if kinds[m] not in LOCAL_DISKS)
+    for folder in sorted(linked):
+        if folder == "/" or _within(folder, (*roots, *_NOT_DATA)):
+            continue
+        disk = max((m for m in kinds if _within(folder, [m])), key=len, default="/")
+        if kinds.get(disk, "ext4") in LOCAL_DISKS:
+            units.append(folder)
+        else:
+            found.skipped_mounts.append(folder)
     return sorted((set(units) | below) - set(found.skipped_mounts))
 
 
@@ -178,7 +228,8 @@ WANTED = ("*/node_modules/*/package.json", "*.dist-info", "*.egg-info", "*/compo
           "*/specifications/*.gemspec", "*.jar", "*.war", "*/wp-includes/version.php", *packages.HEADERS)  # fmt: skip
 
 
-def _find(unit: str, deadline: float, depth: int | None = None) -> tuple[list[str], int, bool]:
+def _find(unit: str, deadline: float, depth: int | None = None) -> tuple[list[str], list[str], bool]:
+    """(what was found, folders that could not be opened, whether there was enough time)"""
     limit = ["-maxdepth", str(depth)] if depth else []
     command = [
         "find",
@@ -203,9 +254,10 @@ def _find(unit: str, deadline: float, depth: int | None = None) -> tuple[list[st
         done = subprocess.run(command, capture_output=True, timeout=max(0.1, deadline - time.monotonic()),
                               check=False, env={**os.environ, "LC_ALL": "C"})  # fmt: skip
     except (OSError, subprocess.SubprocessError):
-        return [], 0, False
+        return [], [], False
     paths = [os.fsdecode(p) for p in done.stdout.split(b"\0") if p]
-    return paths, done.stderr.count(b"Permission denied"), True
+    denied = re.findall(rb"^find: .(.+).: Permission denied$", done.stderr, re.MULTILINE)
+    return paths, [os.fsdecode(d) for d in denied], True
 
 
 def inventory(roots: list[str], budget: float = 90) -> Inventory:
@@ -220,20 +272,47 @@ def inventory(roots: list[str], budget: float = 90) -> Inventory:
         shallow = {os.path.dirname(u) for u in units} | set(found.roots)  # files beside the searched folders
         jobs = [(u, None) for u in units] + [(d, 1) for d in shallow if d not in units]
         results = list(pool.map(lambda job: _find(job[0], deadline, job[1]), jobs))
-    archives = []
+    archives, node = [], []
     for paths, denied, complete in results:
-        found.unreadable += denied
+        found.denied += [d for d in denied if d not in found.denied]
         found.complete &= complete
         for path in paths:
             if path.endswith((".jar", ".war")):
                 archives.append(path)
+            elif path.endswith("/package.json"):
+                node.append(path)
             else:
-                _add(found, path)
+                _safely(found, path, lambda p: _add(found, p))
     with ThreadPoolExecutor(8) as pool:
-        for copies in pool.map(lambda p: packages.java_archive(p), archives):
-            for copy in copies:
+        jobs2 = [(p, lambda p: packages.java_archive(p, found.unread, packages.Effort(deadline))) for p in archives]
+        for copies in pool.map(lambda job: _safely(found, *job), [*jobs2, *((p, _npm) for p in node)]):
+            for copy in copies or []:
                 found.add(copy)
     return found
+
+
+def _safely(found: Inventory, path: str, reader: Callable[[str], list[Copy] | None]) -> list[Copy] | None:
+    """One odd file, perhaps made to do so, must not end the whole search. It is named instead."""
+    try:
+        return reader(path)
+    except Exception:  # whatever it was, the file was not read
+        found.unread.append(path)
+        return None
+
+
+def _npm(path: str) -> list[Copy]:
+    """The package in a folder of node_modules. Its own name counts: "npm install old@npm:demo@1" makes a folder "old"."""
+    m = _NPM.fullmatch(path)
+    if not m:
+        return []
+    folder, name, version = os.path.dirname(path), m[2], None
+    try:
+        data = packages.load_json(path)
+        name = data["name"] if isinstance(data.get("name"), str) and data["name"] else name
+        version = str(data["version"]) if data.get("version") else None
+    except (packages.Unreadable, AttributeError):
+        pass  # reported as "version could not be read" if anything is known about a package of this name
+    return [Copy("npm", name, folder, m[1] or "/", version)]
 
 
 def _add(found: Inventory, path: str) -> None:
@@ -245,21 +324,18 @@ def _add(found: Inventory, path: str) -> None:
         if copy := packages.runtime(path):
             found.add(copy)
     elif base == "version.php":
-        for copy in packages.wordpress(os.path.dirname(folder)):
+        for copy in packages.wordpress(os.path.dirname(folder), found.unread):
             found.add(copy)
     elif base.endswith(".gemspec"):
         if copy := packages.gem(path):
             found.add(copy)
-    elif base == "package.json":
-        if m := _NPM.fullmatch(path):
-            found.copies["npm", m[2]].append(Copy("npm", m[2], folder, m[1] or "/"))
     elif m := _DIST.fullmatch(base):
         env = _ENV.fullmatch(folder)
         if not env and "/.cache/" in folder or re.search(r"/pkgs/[^/]+/(?:lib/python|site-packages)", path):
             found.cached += 1  # a download cache; nothing imports from there
             return
         name = norm("pypi", m[1])
-        found.copies["pypi", name].append(Copy("pypi", name, path, env[1] if env else folder, m[2]))
+        found.add(Copy("pypi", name, path, env[1] if env else folder, m[2]))
 
 
 def only_for_development(copy: Copy) -> bool:
@@ -267,24 +343,11 @@ def only_for_development(copy: Copy) -> bool:
     if copy.ecosystem != "npm":
         return False
     try:
-        lock = json.loads(Path(copy.root, "node_modules", ".package-lock.json").read_text(encoding="utf-8"))
-        entry = lock["packages"][os.path.relpath(copy.path, copy.root)]
-        return entry.get("dev") is True or entry.get("devOptional") is True
-    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        lock = packages.load_json(os.path.join(copy.root, "node_modules", ".package-lock.json"))
+        # "devOptional" is also an optional dependency of the finished program, so it does not count.
+        return lock["packages"][os.path.relpath(copy.path, copy.root)].get("dev") is True
+    except (packages.Unreadable, KeyError, TypeError, AttributeError, ValueError):
         return False
-
-
-def read_version(copy: Copy) -> bool:
-    """Fill in the version of an npm copy. False: this folder holds another package under that name."""
-    if copy.ecosystem == "npm" and copy.version is None:
-        try:
-            data = json.loads(Path(copy.path, "package.json").read_text(encoding="utf-8"))
-            if data.get("name") not in (copy.name, None):
-                return False
-            copy.version = str(data["version"])
-        except (OSError, ValueError, KeyError, AttributeError):
-            pass
-    return True
 
 
 # --- Ubuntu packages -------------------------------------------------------------------------------
@@ -304,6 +367,10 @@ def system(file: str = "/etc/os-release") -> tuple[str, str] | None:
     except (OSError, UnicodeDecodeError):
         return None
     ident, name, number = (pairs.get(k, "").strip("\"'") for k in ("ID", "VERSION_CODENAME", "VERSION_ID"))
+    if base := pairs.get("UBUNTU_CODENAME", "").strip("\"'"):
+        return "ubuntu", base  # Mint, Pop!_OS and others: their own packages are told apart by version
+    if ident == "debian" and not name:
+        name = {"11": "bullseye", "12": "bookworm", "13": "trixie"}.get(number, "")
     if ident == "alpine":
         found = re.match(r"\d+\.\d+", number)
         return (ident, f"v{found[0]}") if found else None
@@ -414,6 +481,19 @@ def changed_at(binary: str) -> float | None:
         except OSError:
             continue
     return None
+
+
+def libraries(binaries: list[str]) -> set[str]:
+    return {f for f in programs(binaries) if ".so" in os.path.basename(f)}
+
+
+def owned(path: str) -> bool:
+    """Does the package manager know this program? Older Debian packages register /usr/bin/tar as /bin/tar."""
+    for p in {path, os.path.realpath(path)}:
+        for name in (p, p.removeprefix("/usr")):
+            if run("dpkg", "-S", name) or "is owned by" in (run("apk", "info", "--who-owns", name) or ""):
+                return True
+    return False
 
 
 def programs(binaries: list[str]) -> set[str]:

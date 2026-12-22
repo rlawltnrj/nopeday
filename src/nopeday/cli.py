@@ -17,7 +17,7 @@ from . import scan as scanner
 from .lang import t
 from .net import Client, SourceError
 from .record import ID, Collector, Record
-from .report import HEAD, say, show, show_scan, usage
+from .report import HEAD, say, say_text, show, show_scan, usage
 
 EXIT = {
     judge.ACT: 10,
@@ -86,10 +86,22 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     # Programs read --json, so it stays English unless a language is asked for.
     lang.use(args.lang or ("en" if getattr(args, "json", False) else lang.detect(os.uname().release)))
+    for path in getattr(args, "path", None) or []:
+        if not os.path.isdir(path):
+            parser.error(f"--path {path}: there is no such folder")
     client = Client(token=os.environ.get("GITHUB_TOKEN"))
+    try:
+        return run(client, args, parser)
+    finally:
+        if getattr(args, "show_queries", False):
+            for url in client.log:
+                print("GET", url, file=sys.stderr)
+
+
+def run(client: Client, args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
     if args.command == "last":
         try:
-            say(schedule.report_file().read_text())
+            say_text(schedule.report_file().read_text())
         except OSError:
             say(t("No scheduled scan has run yet; see: nopeday schedule"))
         return 0
@@ -101,13 +113,17 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("give a CVE or GHSA ID, such as CVE-2024-6387")
     m = read_machine(client, args.path, args.budget) if args.command in ("check", "advise") else None
     record = Collector(client, m.tracker if m else None).collect(args.id)
-    if args.show_queries:
-        for url in client.log:
-            print("GET", url, file=sys.stderr)
     if record.rejected or not record.found:
         text = (t("{id} was rejected by its publisher. That says nothing about this machine.", id=record.id) if record.rejected
                 else t("{id} has no public record in the sources asked. That says nothing about this machine.",
                        id=record.id))  # fmt: skip
+        if args.json:
+            print(
+                json.dumps(
+                    {"id": record.id, "verdict": judge.UNKNOWN, "meaning": text, "errors": record.errors}, indent=2
+                )
+            )
+            return 13
         say(text)
         for e in record.errors:
             say(f"! {e}")
@@ -119,7 +135,8 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps(data, indent=2))
         else:
             for x in record.texts:
-                say(f"=== {x.source} {x.url}\n{x.text}\n")
+                say(f"=== {x.source} {x.url}")
+                say_text(x.text + "\n", mark="| ")
         return 0
     assert m is not None  # noqa: S101
     record.errors += m.errors
@@ -155,7 +172,8 @@ def run_advice(record: Record, report: judge.Report, args: argparse.Namespace) -
     try:
         conditions, measures = advise.review(json.loads(args.file.read_text(encoding="utf-8")), record)
     except (OSError, ValueError) as exc:
-        say(t("The advice was refused:") + f"\n{exc}")
+        say(t("The advice was refused:"))
+        say_text(str(exc))
         return 2
     if args.json:
         lists = {"conditions": conditions, "measures": measures}
@@ -172,7 +190,9 @@ def run_advice(record: Record, report: judge.Report, args: argparse.Namespace) -
         for item in items:
             say(f"- {item.text}  [{item.label}]")
             for key, value in item.details:
-                say(f"{key}: {value}", "    ")
+                say(f"{key}:" if "\n" in value else f"{key}: {value}", "    ")
+                if "\n" in value:
+                    say_text(value, "      ", "| ")
     return 0
 
 
@@ -186,10 +206,17 @@ def run_schedule(args: argparse.Namespace, parser: argparse.ArgumentParser) -> i
         say(t("The daily scan was removed."))
     elif not args.install:
         for name, text in units.items():
-            say(f"# {schedule.folder() / name}\n{text}")
+            say(f"# {schedule.folder() / name}")
+            say_text(text)
         say(t("Nothing was changed. Add --install to set this up, --remove to undo it."))
     elif schedule.install(args.at):
         say(t("Scanning every day at {time}. Read the result with: nopeday last", time=args.at))
+        say(
+            t(
+                "It runs only while you are logged in. For a server, once: {command}",
+                command="sudo loginctl enable-linger $USER",
+            )
+        )
     else:
         say(t("systemd did not accept the timer; is a user session running? (systemctl --user status)"))
         return 1
@@ -210,28 +237,32 @@ def run_scan(client: Client, args: argparse.Namespace) -> int:
     result.gaps += unread
     hits = scanner.only_new(result.hits, not result.gaps) if args.new else result.hits
     client.tidy()
-    if args.show_queries:
-        for url in client.log:
-            print("GET", url, file=sys.stderr)
     if args.json:
         rows = [dataclasses.asdict(h) | {"verdict": h.finding.verdict, "tier": h.tier} for h in hits]
         out = {"since": result.since, "hits": rows, "updates": {k: c for k, (_, c) in result.updates.items()}, "images": result.images,
-               "notes": result.notes, "older_unfixed": result.older_unfixed, "same_name_only": result.same_name, "not_checked": result.gaps,
+               "notes": result.notes, "older_unfixed": result.older_unfixed, "same_name_only": result.same_name, "not_checked": result.gaps + result.lasting,
                "examined": result.examined}  # fmt: skip
         print(json.dumps(out, indent=2))
     else:
-        text = io.StringIO()
-        with contextlib.redirect_stdout(text):
-            show_scan(result, hits, args.new, 1000 if args.all else 8)
-        print(text.getvalue(), end="")
+
+        def report(which: list[scanner.Hit], new: bool) -> str:
+            text = io.StringIO()
+            with contextlib.redirect_stdout(text):
+                show_scan(result, which, new, 1000 if args.all else 8)
+            return text.getvalue()
+
+        shown = report(hits, args.new)
+        print(shown, end="")
         if args.save:
+            # What was urgent yesterday and is still there belongs in today's report too.
+            full = shown.split("\n", 1)[0] + "\n\n" + report(result.hits, False) if args.new else shown
             path = schedule.report_file()
             path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-            path.write_text(f"{dt.datetime.now():%Y-%m-%d %H:%M}\n\n{text.getvalue()}")
+            path.write_text(f"{dt.datetime.now():%Y-%m-%d %H:%M}\n\n{full}")
             path.chmod(0o600)
     if any(h.tier == "urgent" for h in hits):
         return 10
-    return 12 if hits or result.updates and not args.new else 13 if result.gaps else 0
+    return 12 if hits or result.updates and not args.new else 13 if result.gaps or result.lasting else 0
 
 
 if __name__ == "__main__":
