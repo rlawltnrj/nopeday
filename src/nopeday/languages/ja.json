@@ -282,7 +282,6 @@
  "{what} is left out from now on. Every scan still says how many vulnerabilities that hides.": "これから {what} を除外します。隠れている脆弱性の数は、点検のたびに表示します。",
  "{what} is shown again.": "{what} をまた表示します。",
  "{what} was not left out.": "{what} は除外されていませんでした。",
- "the new version is installed": "新しいバージョンをインストールしました",
  "system packages without a fix": "修正がまだないシステムパッケージ",
  "more urgent places: {count}": "ほかの緊急の場所: {count}",
  "more places with a waiting fix: {count}": "更新が出ているほかの場所: {count}",
@@ -290,5 +289,8 @@
  "the same command is also for: {names}": "同じコマンドの対象: {names}",
  "The program {name} was not found, so this step ends here.": "プログラム {name} が見つからないため、この手順はここで終わります。",
  "{file} cannot be written: {error}": "{file} に保存できません: {error}",
- "{file} cannot be written: there is no such folder, or no right to write there": "{file} に保存できません。そのフォルダーがないか、書き込む権限がありません"
+ "{file} cannot be written: there is no such folder, or no right to write there": "{file} に保存できません。そのフォルダーがないか、書き込む権限がありません",
+ "{new} is installed beside it. When nothing uses {old} any more: {command}": "{new} は並べてインストールされています。{old} を使うものがなくなったら: {command}",
+ "no version that is new enough was installed": "十分に新しいバージョンはインストールされませんでした",
+ "(an older uv does not know the newest releases of Python: update uv first)": "(古い uv は最新の Python を知りません。先に uv を更新してください)"
 }

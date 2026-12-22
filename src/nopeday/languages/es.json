@@ -282,7 +282,6 @@
  "{what} is left out from now on. Every scan still says how many vulnerabilities that hides.": "A partir de ahora se omite {what}. Cada análisis sigue diciendo cuántas vulnerabilidades oculta eso.",
  "{what} is shown again.": "{what} se muestra de nuevo.",
  "{what} was not left out.": "{what} no estaba omitido.",
- "the new version is installed": "la versión nueva está instalada",
  "system packages without a fix": "paquetes del sistema sin corrección",
  "more urgent places: {count}": "más lugares urgentes: {count}",
  "more places with a waiting fix: {count}": "más lugares con una corrección disponible: {count}",
@@ -290,5 +289,8 @@
  "the same command is also for: {names}": "el mismo comando sirve también para: {names}",
  "The program {name} was not found, so this step ends here.": "No se encontró el programa {name}, así que este paso termina aquí.",
  "{file} cannot be written: {error}": "no se puede escribir {file}: {error}",
- "{file} cannot be written: there is no such folder, or no right to write there": "no se puede escribir {file}: no existe esa carpeta, o no hay permiso para escribir en ella"
+ "{file} cannot be written: there is no such folder, or no right to write there": "no se puede escribir {file}: no existe esa carpeta, o no hay permiso para escribir en ella",
+ "{new} is installed beside it. When nothing uses {old} any more: {command}": "{new} está instalada al lado. Cuando nada use ya {old}: {command}",
+ "no version that is new enough was installed": "no se instaló ninguna versión lo bastante nueva",
+ "(an older uv does not know the newest releases of Python: update uv first)": "(un uv antiguo no conoce las últimas versiones de Python: actualice primero uv)"
 }

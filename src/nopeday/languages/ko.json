@@ -282,7 +282,6 @@
  "{what} is left out from now on. Every scan still says how many vulnerabilities that hides.": "이제부터 {what}은(는) 뺍니다. 그래도 점검할 때마다 몇 개가 가려졌는지는 알려 드립니다.",
  "{what} is shown again.": "{what}을(를) 다시 보여 드립니다.",
  "{what} was not left out.": "{what}은(는) 빼 둔 적이 없습니다.",
- "the new version is installed": "새 버전을 설치했습니다",
  "system packages without a fix": "패치가 아직 없는 시스템 패키지",
  "more urgent places: {count}": "긴급한 곳 {count}군데 더",
  "more places with a waiting fix: {count}": "업데이트가 나와 있는 곳 {count}군데 더",
@@ -290,5 +289,8 @@
  "the same command is also for: {names}": "같은 명령으로 함께 고쳐지는 것: {names}",
  "The program {name} was not found, so this step ends here.": "{name} 프로그램을 찾지 못해서 이 단계는 여기서 끝냅니다.",
  "{file} cannot be written: {error}": "{file}에 저장할 수 없습니다: {error}",
- "{file} cannot be written: there is no such folder, or no right to write there": "{file}에 저장할 수 없습니다. 그런 폴더가 없거나, 그곳에 쓸 권한이 없습니다"
+ "{file} cannot be written: there is no such folder, or no right to write there": "{file}에 저장할 수 없습니다. 그런 폴더가 없거나, 그곳에 쓸 권한이 없습니다",
+ "{new} is installed beside it. When nothing uses {old} any more: {command}": "{new}이(가) 옆에 설치되어 있습니다. {old}을(를) 쓰는 것이 없어지면: {command}",
+ "no version that is new enough was installed": "충분히 새로운 버전이 설치되지 않았습니다",
+ "(an older uv does not know the newest releases of Python: update uv first)": "(오래된 uv는 최신 Python 버전을 모릅니다. uv를 먼저 업데이트하세요)"
 }

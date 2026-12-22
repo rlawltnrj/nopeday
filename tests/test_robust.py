@@ -705,7 +705,12 @@ def test_messages_of_find(monkeypatch):
     for text in ("find: '/root': Permission denied\n", "find: /root: Permission denied\n"):
         done = machine.subprocess.CompletedProcess([], 1, b"", text.encode())
         monkeypatch.setattr(machine.subprocess, "run", lambda *a, done=done, **k: done)
-        assert machine._find("/", 9e9)[1] == ["/root"]
+        assert machine._find("/", 9e9)[1:] == (["/root"], [], True)
+    for text, code, broken in (("find: '/srv/a': Input/output error\n", 1, ["/srv/a"]), ("", -9, ["/"]),
+                               ("find: '/proc/1': No such file or directory\n", 1, [])):  # fmt: skip
+        done = machine.subprocess.CompletedProcess([], code, b"", text.encode())
+        monkeypatch.setattr(machine.subprocess, "run", lambda *a, done=done, **k: done)
+        assert machine._find("/", 9e9)[1:] == ([], broken, True)
 
 
 def test_a_redirect_is_logged():
@@ -812,8 +817,8 @@ def test_a_disk_below_a_linked_folder(tmp_path, monkeypatch):
     find = machine._find
 
     def one_disk(unit, *rest):  # find -xdev would not enter the other disk
-        paths, denied, complete = find(unit, *rest)
-        return [p for p in paths if "site1/" not in p or "site1" in unit], denied, complete
+        paths, *others = find(unit, *rest)
+        return [p for p in paths if "site1/" not in p or "site1" in unit], *others
 
     monkeypatch.setattr(machine, "_find", one_disk)
     for kind, copies, skipped in (("ext4", 1, []), ("nfs4", 0, [str(tmp_path / "data/site1")])):

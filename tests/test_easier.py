@@ -200,7 +200,9 @@ def own_conda(monkeypatch):
 
 
 @pytest.mark.parametrize("command, root", SAFE)
-def test_only_for_places_the_user_has_set_up(command, root, own_conda):
+def test_only_for_places_the_user_has_set_up(command, root, own_conda, monkeypatch):
+    if command[0] == "apk":
+        monkeypatch.setattr(os, "geteuid", lambda: 0)
     assert fix.can_run(Update((command,)), root)
     if root:  # the same thing in a folder that was downloaded, with programs of its own
         found = root.replace("/home/u/", "/home/u/Downloads/theme/")
@@ -243,6 +245,54 @@ def test_the_programs_are_never_taken_from_the_folder_that_was_found(monkeypatch
     assert seen["argv"][0] == str(tmp_path / "bin/conda")
 
 
+def test_a_link_does_not_lend_its_place_to_the_npm_beside_it(tmp_path, monkeypatch):
+    """Downloads/tool/lib is a link into ~/.nvm, but Downloads/tool/bin/npm is not."""
+    monkeypatch.setenv("NVM_DIR", str(tmp_path / ".nvm"))
+    real, tool = tmp_path / ".nvm/versions/node/v24.1.0", tmp_path / "Downloads/tool"
+    (real / "lib").mkdir(parents=True)
+    tool.mkdir(parents=True)
+    (tool / "lib").symlink_to(real / "lib")
+    command = ("npm", "install", "-g", "--prefix", str(tool), "npm@latest")
+    assert not fix.can_run(Update((command,)), str(tool / "lib")) and not fix.can_run(Update((command,)), str(real / "lib"))
+    assert fix.can_run(Update(((*command[:4], str(real), "npm@latest"),)), str(real / "lib"))
+
+
+def test_micromamba_in_a_plain_folder_makes_nothing_beside_it_trusted(tmp_path, monkeypatch):
+    (tmp_path / "envs/found/conda-meta").mkdir(parents=True)
+    monkeypatch.setenv("MAMBA_EXE", str(tmp_path / "bin/micromamba"))
+    assert not updates.known_to_conda(str(tmp_path / "envs/found"))
+    (tmp_path / "conda-meta").mkdir()
+    assert updates.known_to_conda(str(tmp_path / "envs/found"))
+
+
+def test_apk_is_only_run_as_root(monkeypatch):
+    for user, ok in ((0, True), (1000, False)):
+        monkeypatch.setattr(os, "geteuid", lambda user=user: user)
+        assert fix.can_run(Update((("apk", "update"), ("apk", "upgrade"))), "") is ok
+
+
+def python_step(tmp_path, *kept):
+    for name in ("cpython-3.12.1-linux-x86_64-gnu", *kept):
+        (tmp_path / "uv/python" / name / "bin").mkdir(parents=True, exist_ok=True)
+        (tmp_path / "uv/python" / name / "bin/python").write_text("")
+        (tmp_path / "uv/python" / name / "bin/python").chmod(0o755)
+    root = str(tmp_path / "uv/python/cpython-3.12.1-linux-x86_64-gnu")
+    return plan.steps(Scan("2030-01-01"), [hit("CVE-2030-3333", "python", root, kind="runtime", where=root, version="3.12.1", target="3.12.9")])
+
+
+def test_a_new_version_is_only_said_to_be_there_when_it_is(tmp_path):
+    """An older uv says "already on the latest" and ends without an error. Then the old Python is the only one."""
+    before = python_step(tmp_path)
+    assert before[0].update.run == (("uv", "python", "upgrade", "3.12"),)
+    for kept in ("cpython-3.12.8-linux-x86_64-gnu", "cpython-3.13.9-linux-x86_64-gnu", "cpython-3.12.9+freethreaded-linux-x86_64-gnu"):
+        text = fix.result(before[0], python_step(tmp_path, kept), True)
+        assert "no version that is new enough" in text and "update uv first" in text and "uninstall" not in text
+    after = python_step(tmp_path, "cpython-3.12.10-linux-x86_64-gnu")
+    text = fix.result(before[0], after, True)
+    assert "3.12.10 is installed beside it" in text and "uv python uninstall 3.12.1" in text
+    assert not after[0].update.run  # and it is not offered again
+
+
 def test_a_missing_program_is_said():
     assert fix.run(("no-such-program-here", "x"), "") is None
 
@@ -278,7 +328,7 @@ def ready(monkeypatch, answers, codes=()):
     monkeypatch.setattr(fix, "at_terminal", lambda: True)
     monkeypatch.setattr(fix, "forget_typed", lambda: True)
     monkeypatch.setattr("builtins.input", lambda question: next(answers))
-    monkeypatch.setattr(fix, "run", lambda command, root: ran.append(command) or next(codes, 0))
+    monkeypatch.setattr(fix, "run", lambda command, root, ran=ran: ran.append(command) or next(codes, 0))
     return ran
 
 
@@ -294,16 +344,24 @@ def test_fix_runs_what_got_a_yes_and_looks_again(monkeypatch, capsys):
     assert text.count("done: nothing known is left there") == 2 and "For you to do" in text and "cd /srv/shop && npm install" in text
 
 
-def test_a_version_beside_the_old_one_is_not_called_unchanged(monkeypatch, capsys):
-    root = "/home/u/.nvm/versions/node/v24.1.0"
-    look(monkeypatch, Scan("2030-01-01", [hit(what="node", root=root, kind="runtime", where=root, version="24.1.0", target="24.2.0")]))
-    monkeypatch.setattr(updates, "other_owner", lambda folder, really=False: "")
-    ready(monkeypatch, ["y", "y"], [0, 1])
-    cli.main(["fix"])
-    text = capsys.readouterr().out
-    assert "the new version is installed (version 24.1.0 stays" in text and "nvm uninstall 24.1.0" in text and "unchanged" not in text
-    cli.main(["fix"])
-    assert "unchanged: 1" in capsys.readouterr().out
+def test_a_version_beside_the_old_one_is_not_called_unchanged(monkeypatch, capsys, tmp_path):
+    monkeypatch.setenv("NVM_DIR", str(tmp_path / ".nvm"))
+    kept = tmp_path / ".nvm/versions/node"
+    (kept / "v24.1.0").mkdir(parents=True)
+    root = str(kept / "v24.1.0")
+    step = hit("CVE-2030-3333", "node", root, kind="runtime", where=root, version="24.1.0", target="24.2.0")
+    for arrives in (False, True):
+        look(monkeypatch, Scan("2030-01-01", [step]), Scan("2030-01-01", [step]))
+        ran = ready(monkeypatch, ["y"])
+        if arrives:
+            (kept / "v24.3.1/bin").mkdir(parents=True)
+            (kept / "v24.3.1/bin/node").write_text("")
+            monkeypatch.setattr(fix, "run", lambda command, root, ran=ran: ran.append(command) or (kept / "v24.3.1/bin/node").chmod(0o755) or 0)
+        cli.main(["fix"])
+        text = capsys.readouterr().out
+        assert ran == [("nvm", "install", "24")] and "unchanged" not in text
+        assert ("24.3.1 is installed beside it" in text) is arrives
+        assert ("no version that is new enough" in text) is not arrives and ("(an older uv" not in text)
 
 
 @pytest.mark.parametrize("answer", ["", "n", "no", "q", "yess", "sure", "1", " ", "nein", "s", "o", "j", "stop", "skip"])
@@ -346,6 +404,8 @@ def test_a_gap_that_was_there_all_along_does_not_spoil_the_result():
     assert fix.unseen(old, new) == ["c"]
     new.searched = False  # the same words, but perhaps other folders
     assert fix.unseen(old, new) == ["a", "c", "b"]
+    new = Scan("2030-01-01", gaps=["a"], lasting=["b"], blind={"/x"})  # one more that the text does not name
+    assert fix.unseen(old, new) == ["a", "b"] and fix.unseen(new, new) == []
 
 
 def test_pip_of_an_old_python_stays_with_it():
@@ -403,8 +463,9 @@ def test_an_id_comes_back_when_it_is_used_in_attacks():
     assert not ignore.hides(choice, hit(exploited="2030-01-06"))
     assert not ignore.hides(choice, hit(exploited="2030-01-04"))  # the list came a day late
     both = hit()
-    both.ids.append(OTHER)
+    both.ids += [OTHER, "GHSA-aaaa-bbbb-cccc"]
     assert not ignore.hides(choice, both) and ignore.hides([*choice, ignore.Choice(OTHER, "2030-01-05")], both)
+    assert ignore.hides([ignore.Choice("GHSA-aaaa-bbbb-cccc", "2030-01-05")], both)
 
 
 def test_waiting_updates_of_the_system_can_be_left_out(monkeypatch, capsys):
@@ -430,7 +491,7 @@ def test_a_note_about_a_folder_that_is_left_out_moves_to_the_details():
 def test_a_damaged_list_hides_nothing(monkeypatch, capsys):
     look(monkeypatch, Scan("2030-01-01", [hit()]))
     for content in ("{", '{"a": 1}', '[{"what": "/"}]', "[1]", "null", '[{"what": "", "since": "2030-01-01"}]',
-                    '[{"what": "/", "since": "2030-01-01"}]', '[{"what": "/x", "since": "soon"}]'):  # fmt: skip
+                    '[{"what": "/", "since": "2030-01-01"}]', '[{"what": "/x", "since": "soon"}]', '[{"what": "/x", "since": "0001-01-01"}]'):  # fmt: skip
         ignore.file().parent.mkdir(exist_ok=True)
         ignore.file().write_text(content)
         cli.main(["scan"])

@@ -51,14 +51,23 @@ def _fits(command: tuple[str, ...], shape: tuple[str, ...]) -> bool:
     return len(command) == len(shape) and all(re.fullmatch(p, a) for p, a in zip(shape, command, strict=True))
 
 
+def _inside(folder: str, places: list[str]) -> bool:
+    real = os.path.realpath(folder)
+    return any(real.startswith(os.path.realpath(p) + "/") for p in places)
+
+
 def _yours(command: tuple[str, ...], root: str) -> bool:
     """Is this the place that the program itself looks after for this user?"""
     home, env = str(Path.home()), os.environ
     data = env.get("XDG_DATA_HOME") or f"{home}/.local/share"
     program = command[0]
-    if program in ("sudo", "apk"):
+    if program == "sudo":
         return True
-    if program in ("nvm", "npm"):
+    if program == "apk":
+        return os.geteuid() == 0
+    if program == "npm":  # the folder whose npm would be started; "lib" in it can be a link to somewhere else
+        return _inside(command[4], [updates.nvm_folder()]) and os.path.dirname(root) == command[4]
+    if program == "nvm":
         places = [updates.nvm_folder()]
     elif command[:2] == ("uv", "tool"):
         places = [env.get("UV_TOOL_DIR") or f"{data}/uv/tools"]
@@ -70,9 +79,9 @@ def _yours(command: tuple[str, ...], root: str) -> bool:
             for p in ([env["PIPX_HOME"]] if env.get("PIPX_HOME") else [f"{data}/pipx", f"{home}/.local/pipx"])
         ]
     else:  # conda and its relatives, or the pip of one of their environments
-        return updates.is_conda(root) and updates.known_to_conda(root)
-    real = os.path.realpath(root)
-    return any(real.startswith(os.path.realpath(p) + "/") for p in places)
+        named = command[3] if "-p" in command else os.path.dirname(os.path.dirname(program))
+        return named == root and updates.is_conda(root) and updates.known_to_conda(root)
+    return _inside(root, places)
 
 
 def can_run(update: Update, root: str) -> bool:
@@ -142,11 +151,11 @@ def offered(steps: list[Step]) -> tuple[list[list[Step]], list[Step]]:
 def unseen(before: Scan, now: Scan) -> list[str]:
     """What only the second look could not see: then a place that is not listed any more proves nothing. A gap that was
     there all along did not keep the first look from finding the place."""
-    known = {*before.gaps, *before.lasting} if now.searched else set()
+    known = {*before.gaps, *before.lasting} if now.searched and now.blind <= before.blind else set()
     return [g for g in (*now.gaps, *now.lasting) if g not in known]
 
 
-def result(before: Step, ended: bool, now: list[Step], complete: bool) -> str:
+def result(before: Step, now: list[Step], complete: bool) -> str:
     """After another look: is this place done?"""
     after = next((s for s in now if s.key == before.key), None)
     if after is None:
@@ -155,8 +164,15 @@ def result(before: Step, ended: bool, now: list[Step], complete: bool) -> str:
             if complete
             else t("not listed any more, but the second look was not complete")
         )
-    if ended and before.update.beside:
-        return " ".join([t("the new version is installed"), *before.update.notes])
+    if before.update.beside:
+        if after.update.run:  # it would still have to be installed
+            hint = (
+                t("(an older uv does not know the newest releases of Python: update uv first)")
+                if before.update.run[0][0] == "uv"
+                else ""
+            )
+            return " ".join(filter(None, [t("no version that is new enough was installed"), hint]))
+        return " ".join(after.update.notes)
     left = len(after.counted)
     if left < len(before.counted):
         return t("better: {before} known vulnerabilities before, {after} now", before=len(before.counted), after=left)

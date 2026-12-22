@@ -318,10 +318,11 @@ def show_update(step: Step) -> None:
         say(note, "     ")
 
 
-def show_steps(todo: list[Step], numbered: bool = True) -> None:
-    for n, step in enumerate(todo, 1):
+def show_steps(todo: list[Step], first: int = 1) -> None:
+    """first: its number; 0: without numbers."""
+    for n, step in enumerate(todo, first):
         mark = f"  [{flags(step.hits)}]" if step.hits else ""
-        say(f"{f'{n}. ' if numbered else '   '}{label(step)}{mark}")
+        say(f"{f'{n}. ' if first else '   '}{label(step)}{mark}")
         for line in about(step):
             say(line if len(line) < 160 else line[:157] + "...", "   ")
         show_update(step)

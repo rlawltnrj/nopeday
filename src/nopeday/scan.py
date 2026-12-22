@@ -83,6 +83,7 @@ class Scan:
     odd: dict[str, list[str]] = field(default_factory=dict)  # kind of error -> the entries that caused it
     lasting: list[str] = field(default_factory=list)  # what cannot be checked here, today or tomorrow
     searched: bool = True  # False: the search of the disk ran out of time
+    blind: set[str] = field(default_factory=set)  # each thing behind the gaps, whose texts only name the first few
     notes: list[str] = field(default_factory=list)  # what else to do, or to know
     remarks: list[str] = field(default_factory=list)  # details for those who want everything
     places: dict[str, str] = field(default_factory=dict)  # note -> the folder it is about
@@ -385,7 +386,8 @@ def _system(m: judge.Machine, since: dt.date, kev: dict[str, dict], scan: Scan) 
                 if group:
                     _system_hits(m, entry, group, group is waiting, kernel, since, kev, published, recent, scan)
     if foreign:
-        names = ", ".join(foreign[:6]) + (", ..." if len(foreign) > 6 else "")
+        scan.blind |= {f"{m.image} {entry.split()[0]}" for entry in foreign}
+        names = ", ".join(foreign[:6]) + (f", ... ({len(foreign)})" if len(foreign) > 6 else "")
         scan.gaps.append((f"{m.image}: " if m.image else "")
                          + t("{distribution}'s security data does not know these versions (from another archive, or only hours old), "
                              "so they could not be judged: {names}",
@@ -596,6 +598,7 @@ def scan(
         _stage(out, _unlisted, machines, m.tracker, today, out)
     out.lasting += judge.inventory_gaps(m.inventory)
     out.searched = m.inventory.complete
+    out.blind |= {*m.inventory.denied, *m.inventory.unread, *m.inventory.skipped_mounts}
     for error, names in out.odd.items():
         out.gaps.append(t("{count} entries could not be compared ({error}): {names}", count=len(names), error=error,
                           names=", ".join(names[:6]) + (", ..." if names[6:] else "")))  # fmt: skip

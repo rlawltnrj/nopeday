@@ -52,6 +52,8 @@ def load() -> list[Choice]:
         choices = [
             Choice(str(d["what"]), str(dt.date.fromisoformat(d["since"])), str(d.get("reason") or "")) for d in data
         ]
+        if any(c.since < "2000" for c in choices):
+            raise ValueError("since")
         if odd := [c.what for c in choices if not c.is_id and not re.fullmatch(r"/.*[^/]", c.what)]:
             raise ValueError(repr(odd[0]))
         return choices
@@ -73,11 +75,12 @@ def save(choices: list[Choice]) -> None:
 
 
 def hides(choices: list[Choice], h: Hit) -> bool:
-    """A hit can carry several IDs; then every one of them has to be left out."""
     f = h.finding
     if not f.image and any(c.holds(p) for c in choices for p in (f.where, f.root)):
         return True
-    return all(any(c.covers(i, h.exploited) for c in choices) for i in h.ids)
+    out = {i for i in h.ids if any(c.covers(i, h.exploited) for c in choices)}
+    cves = {i for i in h.ids if i.startswith("CVE-")}
+    return bool(out - cves or (cves and cves <= out))  # the whole advisory, or each of its CVEs
 
 
 def apply(result: Scan, choices: list[Choice]) -> None:
@@ -87,7 +90,7 @@ def apply(result: Scan, choices: list[Choice]) -> None:
     result.hidden = [h for h in result.hits if hides(choices, h)]
     gone = {id(h) for h in result.hidden}
     result.hits = [h for h in result.hits if id(h) not in gone]
-    result.left_out = {i for h in result.hidden for i in h.ids}
+    result.left_out = {h.ids[0] for h in result.hidden}  # counted like those that are shown
     shown = {i for h in result.hits for i in h.ids}  # an ID that is shown in spite of the choice also counts
     unwanted = {c.what for c in choices} - shown
     for key, (finding, cves) in list(result.updates.items()):

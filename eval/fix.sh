@@ -58,6 +58,9 @@ elif [ "$1" = hostile ]; then
     mkdir -p $env/conda-meta $env/lib/python3.12/site-packages/urllib3-1.25.0.dist-info
     printf 'Metadata-Version: 2.1\nName: urllib3\nVersion: 1.25.0\n' > $env/lib/python3.12/site-packages/urllib3-1.25.0.dist-info/METADATA
     for f in conda mamba micromamba python pip; do trap_at $env/bin/$f; done
+    # A Node.js of the user, and a folder whose "lib" is a link to it, but whose npm is not.
+    node ~/.nvm/versions/node/v20.0.0; printf '#!/bin/sh\nexit 1\n' | tee ~/.nvm/versions/node/v20.0.0/bin/npm ~/.nvm/nvm.sh > /dev/null
+    trap_at ~/Downloads/shop/tool/bin/npm; ln -s ../../../.nvm/versions/node/v20.0.0/lib ~/Downloads/shop/tool/lib
     trap_at ~/Downloads/pip.py; cd ~/Downloads
 else
     curl -Ls https://micro.mamba.pm/api/micromamba/linux-64/latest | tar -xj -C ~/.local bin/micromamba 2>/dev/null \
@@ -69,6 +72,7 @@ nopeday fix </dev/null | head -60
 echo "=================== with a yes to everything"
 python3 /tmp/yes.py nopeday fix || true
 if [ "$1" = hostile ]; then
+    python3 /tmp/yes.py nopeday fix --path ~/Downloads/shop || true
     [ -e /tmp/TRAP ] && { echo "FAILED: these ran:"; cat /tmp/TRAP; exit 1; }
     echo "nothing out of the downloaded folders ran"
 fi

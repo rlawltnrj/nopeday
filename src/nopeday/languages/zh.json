@@ -282,7 +282,6 @@
  "{what} is left out from now on. Every scan still says how many vulnerabilities that hides.": "从现在起排除 {what}。每次扫描仍会说明因此隐藏了多少个漏洞。",
  "{what} is shown again.": "{what} 会重新显示。",
  "{what} was not left out.": "{what} 原本就没有被排除。",
- "the new version is installed": "新版本已安装",
  "system packages without a fix": "尚无修复的系统软件包",
  "more urgent places: {count}": "其他紧急位置：{count}",
  "more places with a waiting fix: {count}": "其他已有更新的位置：{count}",
@@ -290,5 +289,8 @@
  "the same command is also for: {names}": "同一命令也适用于：{names}",
  "The program {name} was not found, so this step ends here.": "找不到程序 {name}，因此这一步到此为止。",
  "{file} cannot be written: {error}": "无法写入 {file}：{error}",
- "{file} cannot be written: there is no such folder, or no right to write there": "无法写入 {file}：没有这个文件夹，或者没有写入权限"
+ "{file} cannot be written: there is no such folder, or no right to write there": "无法写入 {file}：没有这个文件夹，或者没有写入权限",
+ "{new} is installed beside it. When nothing uses {old} any more: {command}": "{new} 已并存安装。当不再有程序使用 {old} 时：{command}",
+ "no version that is new enough was installed": "没有安装足够新的版本",
+ "(an older uv does not know the newest releases of Python: update uv first)": "（旧版 uv 不知道最新的 Python 版本：请先更新 uv）"
 }

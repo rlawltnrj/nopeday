@@ -422,22 +422,22 @@ def run_fix(client: Client, args: argparse.Namespace) -> int:
         return 2
     result = look(client, args)
     ready, by_hand = fix.offered(plan.steps(result, result.hits))
-    done: list[tuple[list[plan.Step], bool]] = []
+    done: list[plan.Step] = []
     if ready and not fix.at_terminal():
         say(t("These could be run from here, but only at a terminal, where somebody can say yes:"))
-        show_steps([steps[0] for steps in ready])
+        for n, steps in enumerate(ready, 1):
+            _show(steps, n)
     elif ready:
         say(t("Nothing runs without your yes. Some of these programs then ask once more."))
         for n, steps in enumerate(ready, 1):
             say(f"\n[{n}/{len(ready)}]")
-            show_steps(steps[:1], numbered=False)
-            if steps[1:]:
-                say(t("the same command is also for: {names}", names=", ".join(map(label, steps[1:]))), "   ")
+            _show(steps)
             answer = fix.ask("   " + t("Run this now? [y = yes, n = no, q = stop]") + " ")
             if answer is None:
                 break
             if answer:
-                done.append((steps, _run(steps[0])))
+                _run(steps[0])
+                done += steps
     if by_hand:
         say("\n" + t("For you to do, because somebody has to see whether everything still works afterwards:"))
         show_steps(by_hand if args.all else by_hand[:5])
@@ -450,24 +450,30 @@ def run_fix(client: Client, args: argparse.Namespace) -> int:
         before, result = result, look(client, args)
         now, unseen = plan.steps(result, result.hits), fix.unseen(before, result)
         say(t("Looked again:"))
-        for steps, ended in done:
-            for step in steps:
-                say(f"- {label(step)}: {fix.result(step, ended, now, not unseen)}")
+        for step in done:
+            say(f"- {label(step)}: {fix.result(step, now, not unseen)}")
         show_gaps(unseen)
         say(t("Programs that were running keep the old version until they are started again."))
     return code(result, result.hits)
 
 
-def _run(step: plan.Step) -> bool:
+def _show(steps: list[plan.Step], number: int = 0) -> None:
+    """Places that share one command."""
+    show_steps(steps[:1], number)
+    if steps[1:]:
+        say(t("the same command is also for: {names}", names=", ".join(map(label, steps[1:]))), "   ")
+
+
+def _run(step: plan.Step) -> None:
     for command in step.update.run:
+        fix.forget_typed()  # what was pasted after the yes is not meant for this program
         ended = fix.run(command, step.root)
         if ended is None:
             say(t("The program {name} was not found, so this step ends here.", name=command[0]))
         elif ended:
             say(t("It ended with an error ({code}); what it printed above says why.", code=ended))
         if ended != 0:
-            return False
-    return True
+            break
 
 
 def run_ignore(args: argparse.Namespace) -> int:

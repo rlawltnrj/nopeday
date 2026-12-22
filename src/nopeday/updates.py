@@ -11,6 +11,7 @@ import shutil
 from dataclasses import dataclass, replace
 from pathlib import Path
 
+from . import versions
 from .lang import t, visible
 from .packages import Copy
 from .record import norm
@@ -115,23 +116,18 @@ def _update(items: list[tuple[Copy, str]]) -> Update:
         if root == "/usr":
             return Update((("sudo", "apt", "update"), ("sudo", "apt", "install", "nodejs")), needs=needs)
         if "/.nvm/" in root:
-            return replace(
-                run("nvm", "install", kept), notes=(stays(copy.version, f"nvm uninstall {copy.version}"),), beside=True
-            )
+            return _kept_beside(root, copy.name, copy.version or "", target, ("nvm", "install", kept), needs)
         if "/uv/python/" in root:
-            return replace(
-                run("uv", "python", "upgrade", kept),
-                notes=(stays(copy.version, f"uv python uninstall {copy.version}"),),
-                beside=True,
-            )
+            return _kept_beside(root, copy.name, copy.version or "", target, ("uv", "python", "upgrade", kept), needs)
         if is_conda(root):  # within its series: "update" would go from Node.js 22 to the newest there is
             wants = [f"{'nodejs' if c.name == 'node' else c.name}>={v},<{_next(series(c.name, v))}" for c, v in items]
             return run(_conda(), "install", "-p", root, *wants)
         return by_hand(t("install a newer {name} from where this one came from", name=copy.name))
-    if copy.ecosystem == "pypi" and (found := re.search(r"/uv/python/cpython-(\d+\.\d+)([\w.]*)", root)):
+    if copy.ecosystem == "pypi" and (found := re.search(r"/uv/python/cpython-((\d+\.\d+)\.(\d+))[^/]*$", root)):
         # What a Python of uv brings along. The old Python stays, and this with it.
-        note = stays(found[1] + found[2], f"uv python uninstall {found[1]}{found[2]}")
-        return replace(run("uv", "python", "upgrade", found[1], notes=(note,)), beside=True)
+        return _kept_beside(
+            root, "python", found[1], f"{found[2]}.{int(found[3]) + 1}", ("uv", "python", "upgrade", found[2]), needs
+        )
     if copy.ecosystem == "wordpress":
         return _wordpress(root, wanted)
     if copy.ecosystem == "npm" and root.endswith("/lib"):
@@ -160,6 +156,32 @@ def _update(items: list[tuple[Copy, str]]) -> Update:
     return replace(
         update, folder=root, needs="" if update.run[0][:2] == ("npm", "install") else needs
     )  # it is in there
+
+
+def beside(root: str, name: str, needed: str) -> str:
+    """The newest version that nvm or uv keeps beside this one, if it is in the needed series and new enough, or ""."""
+    own = _KEPT.fullmatch(os.path.basename(root))
+    if not own:
+        return ""
+    found = []
+    try:
+        for folder in Path(root).parent.iterdir():
+            kept = _KEPT.fullmatch(folder.name)
+            if kept and kept[1] == own[1] and kept[3] == own[3] and os.access(folder / "bin" / name, os.X_OK):
+                found.append(kept[2])
+        found = [v for v in found if series(name, v) == series(name, needed) and versions.cmp_semver(v, needed) >= 0]
+        return max(found, key=functools.cmp_to_key(versions.cmp_semver), default="")
+    except (OSError, ValueError):
+        return ""
+
+
+def _kept_beside(root: str, name: str, old: str, needed: str, command: tuple[str, ...], needs: str) -> Update:
+    """nvm and uv put a new version beside the old one, which stays until somebody takes it away."""
+    remove = f"nvm uninstall {old}" if command[0] == "nvm" else f"uv python uninstall {old}"
+    if new := beside(root, name, needed):
+        return Update((), (t("{new} is installed beside it. When nothing uses {old} any more: {command}", new=new, old=old,
+                             command=remove),), "", needs, True)  # fmt: skip
+    return Update((command,), (stays(old, remove),), "", needs, True)
 
 
 def stays(old: str | None, command: str) -> str:
@@ -225,6 +247,9 @@ def _conda() -> str:
     return next((n for n in ("conda", "mamba", "micromamba") if find_conda(n)), "conda")
 
 
+_KEPT = re.compile(r"(v|cpython-)(\d+\.\d+\.\d+)(|[+-].*)")
+
+
 def nvm_folder() -> str:
     return os.environ.get("NVM_DIR") or str(Path.home() / ".nvm")
 
@@ -232,6 +257,7 @@ def nvm_folder() -> str:
 def _conda_places() -> list[str]:
     """The environments that conda itself has noted for this user, and its own folder."""
     places = [os.path.dirname(os.path.dirname(os.environ[k])) for k in ("CONDA_EXE", "MAMBA_EXE") if os.environ.get(k)]
+    places = [p for p in places if is_conda(p)]  # micromamba can be anywhere, such as in ~/bin
     places += [os.environ[k] for k in ("MAMBA_ROOT_PREFIX",) if os.environ.get(k)]
     try:
         places += (Path.home() / ".conda/environments.txt").read_text(encoding="utf-8").splitlines()

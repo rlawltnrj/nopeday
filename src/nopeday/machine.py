@@ -290,11 +290,14 @@ def _find(unit: str, deadline: float, depth: int | None = None) -> tuple[list[st
         done = subprocess.run(command, capture_output=True, timeout=max(0.1, deadline - time.monotonic()),
                               check=False, env={**os.environ, "LC_ALL": "C"})  # fmt: skip
     except (OSError, subprocess.SubprocessError):
-        return [], [], False
+        return [], [], [], False
     paths = [os.fsdecode(p) for p in done.stdout.split(b"\0") if p]
     # GNU: find: '/root': Permission denied. BusyBox: find: /root: Permission denied.
-    denied = re.findall(rb"^find: '?(.+?)'?: Permission denied$", done.stderr, re.MULTILINE)
-    return paths, [os.fsdecode(d) for d in denied], True
+    said = re.findall(r"^find: '?(.+?)'?: ([^:\n]+)$", os.fsdecode(done.stderr), re.MULTILINE)
+    denied = [path for path, why in said if why == "Permission denied"]
+    # Files come and go while it searches. Anything else, such as a damaged disk, hides something.
+    broken = [path for path, why in said if why not in ("Permission denied", "No such file or directory")]
+    return paths, denied, broken + ([unit] if done.returncode < 0 else []), True  # < 0: it was killed
 
 
 def inventory(roots: list[str], budget: float = 90) -> Inventory:
@@ -311,18 +314,19 @@ def inventory(roots: list[str], budget: float = 90) -> Inventory:
         results = list(pool.map(lambda job: _find(job[0], deadline, job[1]), jobs))
         fresh, searched, seen = results, set(), set()
         while True:  # what is linked can hold links again; no folder is searched twice
-            links = _linked([p for paths, _, _ in fresh for p in paths if os.path.islink(p)], found, searched, deadline)
+            links = _linked([p for paths, *_ in fresh for p in paths if os.path.islink(p)], found, searched, deadline)
             if not links:
                 break
             fresh = list(pool.map(lambda link: _find(link + "/", deadline), links))
-            for paths, _, _ in fresh:  # one folder can be linked twice
+            for paths, *_ in fresh:  # one folder can be linked twice
                 paths[:] = [
                     os.path.normpath(p) for p in paths if (r := os.path.realpath(p)) not in seen and not seen.add(r)
                 ]
             results += fresh
     archives, node = [], []
-    for paths, denied, complete in results:
+    for paths, denied, broken, complete in results:
         found.denied += [d for d in denied if d not in found.denied]
+        found.unread += [b for b in broken if b not in found.unread]
         found.complete &= complete
         for path in paths:
             if not _WANTED.fullmatch(path):
