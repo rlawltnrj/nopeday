@@ -12,7 +12,7 @@ El nombre: un 0-day debería ser un nope-day.
 
 ## Instalación
 
-Linux con Python 3.11 o posterior. En Windows funciona dentro de WSL y solo ve el lado Linux.
+Linux con Python 3.11 o posterior ([uv](https://docs.astral.sh/uv/) trae uno adecuado). En Windows funciona dentro de WSL y solo ve el lado Linux.
 
 ```console
 $ uv tool install git+https://github.com/rlawltnrj/nopeday

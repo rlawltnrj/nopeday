@@ -199,6 +199,8 @@ def how_to_update(items: list[tuple[Copy, str]]) -> str:
         if os.path.isdir(os.path.join(root, "conda-meta")):
             return f"conda update -p {quote(root)} {quote({'node': 'nodejs'}.get(copy.name, copy.name))}{needs}"
         return t("install a newer {name} from where this one came from", name=copy.name) + needs
+    if copy.ecosystem == "pypi" and (found := re.search(r"/uv/python/cpython-(\d+\.\d+)", root)):
+        return f"uv python upgrade {found[1]}{needs}"  # what a Python of uv brings along
     if copy.ecosystem == "wordpress":
         kinds: dict[str, list[str]] = {}
         for n in wanted:

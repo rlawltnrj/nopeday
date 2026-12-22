@@ -11,7 +11,7 @@
 
 ## 安装
 
-需要 Linux 和 Python 3.11 或更高版本。在 Windows 上可在 WSL 中运行，但只能看到 Linux 一侧。
+需要 Linux 和 Python 3.11 或更高版本（[uv](https://docs.astral.sh/uv/) 会自动下载合适的 Python）。在 Windows 上可在 WSL 中运行，但只能看到 Linux 一侧。
 
 ```console
 $ uv tool install git+https://github.com/rlawltnrj/nopeday

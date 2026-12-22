@@ -154,5 +154,6 @@
  "no fix is planned": "수정 계획 없음",
  "install a newer {name} from where this one came from": "이 {name}을(를) 받은 곳에서 새 버전을 설치하세요",
  "not fixed in the {series} series, only in {version}": "{series} 계열에는 수정이 없고 {version}에서만 고쳐짐",
- "{name} {version} in {place} no longer gets security fixes, and new vulnerabilities are often not listed for it: plan the move to a newer series": "{place}의 {name} {version}은(는) 보안 지원이 끝났고, 새 취약점이 목록에 안 올라오는 경우가 많습니다. 새 버전 계열로 옮길 계획을 세우세요"
+ "{name} {version} in {place} no longer gets security fixes, and new vulnerabilities are often not listed for it: plan the move to a newer series": "{place}의 {name} {version}은(는) 보안 지원이 끝났고, 새 취약점이 목록에 안 올라오는 경우가 많습니다. 새 버전 계열로 옮길 계획을 세우세요",
+ "{host} answers no more requests for now; try again in an hour": "{host}의 시간당 요청 한도를 다 썼습니다. 한 시간 뒤에 다시 해 보세요"
 }

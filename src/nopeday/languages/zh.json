@@ -154,5 +154,6 @@
  "no fix is planned": "没有修复计划",
  "install a newer {name} from where this one came from": "请从原来的来源安装更新的 {name}",
  "not fixed in the {series} series, only in {version}": "{series} 系列中未修复，仅在 {version} 中修复",
- "{name} {version} in {place} no longer gets security fixes, and new vulnerabilities are often not listed for it: plan the move to a newer series": "{place} 中的 {name} {version} 已不再获得安全修复，新漏洞也常常不会列出它：请计划迁移到更新的系列"
+ "{name} {version} in {place} no longer gets security fixes, and new vulnerabilities are often not listed for it: plan the move to a newer series": "{place} 中的 {name} {version} 已不再获得安全修复，新漏洞也常常不会列出它：请计划迁移到更新的系列",
+ "{host} answers no more requests for now; try again in an hour": "已达到 {host} 每小时的请求上限；请一小时后再试"
 }

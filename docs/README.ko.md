@@ -28,7 +28,8 @@ $ nopeday scan
 
 ## 설치
 
-Python 3.11 이상이 있는 리눅스에서 씁니다. Windows에서는 WSL 안에서 동작하며 리눅스 쪽만 봅니다.
+리눅스와 Python 3.11 이상이 필요합니다. [uv](https://docs.astral.sh/uv/)를 쓰면 맞는 Python을 알아서 받습니다. Windows에서는
+WSL 안에서 동작하며 리눅스 쪽만 봅니다.
 
 ```console
 $ uv tool install git+https://github.com/rlawltnrj/nopeday

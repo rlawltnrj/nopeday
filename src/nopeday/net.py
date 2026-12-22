@@ -20,6 +20,8 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
+from .lang import t
+
 HOSTS = frozenset(
     {
         "cveawg.mitre.org",
@@ -97,6 +99,8 @@ class Client:
         except urllib.error.HTTPError as exc:
             if exc.code == 404:
                 return None  # not cached: a new CVE can appear any minute
+            if host == "api.github.com" and exc.code in (403, 429):  # 60 requests an hour without a token
+                raise SourceError(t("{host} answers no more requests for now; try again in an hour", host=host)) from exc
             raise SourceError(f"{host} answered HTTP {exc.code}") from exc
         except (OSError, ValueError, http.client.HTTPException) as exc:
             raise SourceError(f"{host}: {type(exc).__name__}") from exc

@@ -30,7 +30,8 @@ A fix is waiting (14)
 
 ## Install
 
-Linux with Python 3.11 or newer. On Windows it works inside WSL and sees only the Linux side.
+Linux with Python 3.11 or newer; [uv](https://docs.astral.sh/uv/) brings a suitable Python itself. On Windows it works
+inside WSL and sees only the Linux side.
 
 ```console
 $ uv tool install git+https://github.com/rlawltnrj/nopeday     # or: pipx install git+https://...

@@ -12,7 +12,7 @@
 
 ## インストール
 
-Python 3.11 以降の Linux で動きます。Windows では WSL の中で動き、Linux 側だけを調べます。
+Python 3.11 以降の Linux で動きます ([uv](https://docs.astral.sh/uv/) なら必要な Python も自動で入ります)。Windows では WSL の中で動き、Linux 側だけを調べます。
 
 ```console
 $ uv tool install git+https://github.com/rlawltnrj/nopeday
