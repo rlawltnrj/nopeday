@@ -20,7 +20,7 @@ from . import scan as scanner
 from .lang import t
 from .net import Client, SourceError
 from .record import ID, Collector, Record, spelled
-from .report import HEAD, label, say, say_text, show, show_first, show_scan, show_steps, usage
+from .report import HEAD, label, say, say_text, show, show_first, show_gaps, show_scan, show_steps, usage
 
 EXIT = {
     judge.ACT: 10,
@@ -349,7 +349,7 @@ def look(client: Client, args: argparse.Namespace, days: int = 14) -> scanner.Sc
     result = scanner.scan(client, read_machine(client, args.path, args.budget), days, others)
     result.gaps += unread
     try:
-        result.hidden = ignore.apply(result, ignore.load())
+        ignore.apply(result, ignore.load())
     except ValueError as exc:
         result.gaps.append(
             t("your list of what to leave out could not be read, so everything is shown: {error}", error=exc)
@@ -378,7 +378,10 @@ def run_scan(client: Client, args: argparse.Namespace) -> int:
     result = look(client, args, args.days)
     hits = scanner.only_new(result.hits, not result.gaps) if args.new else result.hits
     if args.html:
-        page.write(args.html, result, hits)
+        try:
+            page.write(args.html, result, hits)
+        except OSError as exc:
+            wrong(t("{file} cannot be written: {error}", file=args.html, error=exc.strerror or exc))
     if args.json:
         rows = [dataclasses.asdict(h) | {"verdict": h.finding.verdict, "tier": h.tier} for h in hits]
         todo = [{"place": label(s), "urgent": s.urgent, "vulnerabilities": len(s.counted), "command": s.update.command(),
@@ -386,7 +389,7 @@ def run_scan(client: Client, args: argparse.Namespace) -> int:
                 for s in plan.steps(result, hits)]  # fmt: skip
         out = {"since": result.since, "todo": todo, "hits": rows, "updates": {k: c for k, (_, c) in result.updates.items()}, "images": result.images,
                "notes": result.notes + result.remarks, "older_unfixed": result.older_unfixed, "same_name_only": result.same_name,
-               "left_out_by_user": sorted({i for h in result.hidden for i in h.ids}), "not_checked": result.gaps + result.lasting,
+               "left_out_by_user": sorted(result.left_out), "not_checked": result.gaps + result.lasting,
                "examined": result.examined}  # fmt: skip
         print(json.dumps(out, indent=2))
     else:
@@ -419,29 +422,22 @@ def run_fix(client: Client, args: argparse.Namespace) -> int:
         return 2
     result = look(client, args)
     ready, by_hand = fix.offered(plan.steps(result, result.hits))
-    done = []
+    done: list[tuple[list[plan.Step], bool]] = []
     if ready and not fix.at_terminal():
         say(t("These could be run from here, but only at a terminal, where somebody can say yes:"))
-        show_steps(ready)
+        show_steps([steps[0] for steps in ready])
     elif ready:
         say(t("Nothing runs without your yes. Some of these programs then ask once more."))
-        for n, step in enumerate(ready, 1):
+        for n, steps in enumerate(ready, 1):
             say(f"\n[{n}/{len(ready)}]")
-            show_steps([step], numbered=False)
+            show_steps(steps[:1], numbered=False)
+            if steps[1:]:
+                say(t("the same command is also for: {names}", names=", ".join(map(label, steps[1:]))), "   ")
             answer = fix.ask("   " + t("Run this now? [y = yes, n = no, q = stop]") + " ")
             if answer is None:
                 break
-            if not answer:
-                continue
-            for command in step.update.run:
-                ended = fix.run(command, step.root)
-                if ended != 0:
-                    break
-            done.append((step, ended == 0))
-            if ended is None:
-                say(t("The program {name} was not found, so nothing was run.", name=command[0]))
-            elif ended:
-                say(t("It ended with an error ({code}); what it printed above says why.", code=ended))
+            if answer:
+                done.append((steps, _run(steps[0])))
     if by_hand:
         say("\n" + t("For you to do, because somebody has to see whether everything still works afterwards:"))
         show_steps(by_hand if args.all else by_hand[:5])
@@ -451,13 +447,27 @@ def run_fix(client: Client, args: argparse.Namespace) -> int:
         show_first(result, result.hits, False)
     if done:
         say()
-        result = look(client, args)
-        now = plan.steps(result, result.hits)
+        before, result = result, look(client, args)
+        now, unseen = plan.steps(result, result.hits), fix.unseen(before, result)
         say(t("Looked again:"))
-        for step, ended in done:
-            say(f"- {label(step)}: {fix.result(step, ended, now)}")
+        for steps, ended in done:
+            for step in steps:
+                say(f"- {label(step)}: {fix.result(step, ended, now, not unseen)}")
+        show_gaps(unseen)
         say(t("Programs that were running keep the old version until they are started again."))
     return code(result, result.hits)
+
+
+def _run(step: plan.Step) -> bool:
+    for command in step.update.run:
+        ended = fix.run(command, step.root)
+        if ended is None:
+            say(t("The program {name} was not found, so this step ends here.", name=command[0]))
+        elif ended:
+            say(t("It ended with an error ({code}); what it printed above says why.", code=ended))
+        if ended != 0:
+            return False
+    return True
 
 
 def run_ignore(args: argparse.Namespace) -> int:

@@ -80,7 +80,7 @@
  "there is no file with the new CVE records of {date}": "{date} の新しい CVE 記録のファイルがありません",
  "which WordPress versions are safe could not be read: {error}": "安全な WordPress のバージョンを読み込めませんでした: {error}",
  "known security holes in this WordPress version": "この WordPress のバージョンには既知のセキュリティ問題があります",
- "not built by {distribution}, so its security data does not apply: {names}": "{distribution} が作ったものではないため、セキュリティ情報を適用できません: {names}",
+ "{distribution}'s security data does not know these versions (from another archive, or only hours old), so they could not be judged: {names}": "{distribution} のセキュリティ情報にないバージョンのため判断できませんでした (別のアーカイブのもの、または公開されたばかりのもの): {names}",
  "the newest WSL kernel version could not be read: {error}": "最新の WSL カーネルのバージョンを読み込めませんでした: {error}",
  "this version of the system gets no regular security updates after {date}": "このシステムのバージョンは {date} で通常のセキュリティ更新が終わります",
  "the list of exploited vulnerabilities could not be read: {error}": "悪用されている脆弱性のリストを読み込めませんでした: {error}",
@@ -212,7 +212,6 @@
  "Show one again: {command}": "もう一度表示するには: {command}",
  "Start this without sudo: commands that need it ask for it themselves, and the others would leave files in your folders that belong to root.": "sudo なしで始めてください。権限が必要なコマンドは自分でたずねます。sudo で始めると、ご自分のフォルダーに root 所有のファイルができてしまいます。",
  "Start this without sudo. A scan with administrator rights uses the same list.": "sudo なしで始めてください。sudo での点検にも同じ一覧が使われます。",
- "The program {name} was not found, so nothing was run.": "プログラム {name} が見つからないため、何も実行していません。",
  "The report is in {file}. It lists what is installed here: pass it on only to people you trust with that.": "レポートを {file} に保存しました。インストール済みのものの一覧が含まれるので、信頼できる人にだけ渡してください。",
  "There is no command {name}.": "{name} というコマンドはありません。",
  "These could be run from here, but only at a terminal, where somebody can say yes:": "次のものはここから実行できますが、人が答えられる端末でのみ可能です:",
@@ -278,7 +277,6 @@
  "{count} known vulnerabilities": "既知の脆弱性 {count} 件",
  "{count} known vulnerabilities concern this computer. What follows is sorted by what matters most.": "このコンピューターに関係する既知の脆弱性は {count} 件です。重要なものから並べています。",
  "{count} more updates": "ほかの更新 {count} 件",
- "{file} cannot be written: there is no such folder, or it is a folder itself": "{file} に保存できません。そのフォルダーがないか、フォルダーの名前です",
  "{file} could not be read: {error}": "{file} を読めませんでした: {error}",
  "{file} exists and is not a report of nopeday: choose another name": "{file} はすでにあり、nopeday のレポートではありません。別の名前を選んでください",
  "{what} is left out from now on. Every scan still says how many vulnerabilities that hides.": "これから {what} を除外します。隠れている脆弱性の数は、点検のたびに表示します。",
@@ -287,5 +285,10 @@
  "the new version is installed": "新しいバージョンをインストールしました",
  "system packages without a fix": "修正がまだないシステムパッケージ",
  "more urgent places: {count}": "ほかの緊急の場所: {count}",
- "more places with a waiting fix: {count}": "更新が出ているほかの場所: {count}"
+ "more places with a waiting fix: {count}": "更新が出ているほかの場所: {count}",
+ "not listed any more, but the second look was not complete": "もう一覧には出ませんが、再確認は完全ではありませんでした",
+ "the same command is also for: {names}": "同じコマンドの対象: {names}",
+ "The program {name} was not found, so this step ends here.": "プログラム {name} が見つからないため、この手順はここで終わります。",
+ "{file} cannot be written: {error}": "{file} に保存できません: {error}",
+ "{file} cannot be written: there is no such folder, or no right to write there": "{file} に保存できません。そのフォルダーがないか、書き込む権限がありません"
 }

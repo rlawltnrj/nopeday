@@ -80,7 +80,7 @@
  "there is no file with the new CVE records of {date}": "没有 {date} 的新 CVE 记录文件",
  "which WordPress versions are safe could not be read: {error}": "未能读取哪些 WordPress 版本是安全的：{error}",
  "known security holes in this WordPress version": "此 WordPress 版本存在已知安全漏洞",
- "not built by {distribution}, so its security data does not apply: {names}": "不是由 {distribution} 构建，因此其安全数据不适用：{names}",
+ "{distribution}'s security data does not know these versions (from another archive, or only hours old), so they could not be judged: {names}": "{distribution} 的安全数据中没有这些版本（来自其他软件源，或刚发布不久），因此无法判断：{names}",
  "the newest WSL kernel version could not be read: {error}": "未能读取最新的 WSL 内核版本：{error}",
  "this version of the system gets no regular security updates after {date}": "该系统版本在 {date} 之后不再提供常规安全更新",
  "the list of exploited vulnerabilities could not be read: {error}": "未能读取已被利用的漏洞清单：{error}",
@@ -212,7 +212,6 @@
  "Show one again: {command}": "重新显示：{command}",
  "Start this without sudo: commands that need it ask for it themselves, and the others would leave files in your folders that belong to root.": "请不要用 sudo 启动：需要权限的命令会自己询问，否则您的文件夹里会留下属于 root 的文件。",
  "Start this without sudo. A scan with administrator rights uses the same list.": "请不要用 sudo 启动；用 sudo 扫描时使用的是同一份列表。",
- "The program {name} was not found, so nothing was run.": "找不到程序 {name}，因此没有运行任何命令。",
  "The report is in {file}. It lists what is installed here: pass it on only to people you trust with that.": "报告已保存到 {file}。其中列出了这里安装的内容，请只交给信得过的人。",
  "There is no command {name}.": "没有名为 {name} 的命令。",
  "These could be run from here, but only at a terminal, where somebody can say yes:": "以下可以从这里运行，但只能在有人能够回答的终端中进行：",
@@ -278,7 +277,6 @@
  "{count} known vulnerabilities": "{count} 个已知漏洞",
  "{count} known vulnerabilities concern this computer. What follows is sorted by what matters most.": "有 {count} 个已知漏洞与这台电脑有关。以下按重要程度排列。",
  "{count} more updates": "另外 {count} 项更新",
- "{file} cannot be written: there is no such folder, or it is a folder itself": "无法写入 {file}：没有这个文件夹，或者它本身就是文件夹",
  "{file} could not be read: {error}": "无法读取 {file}：{error}",
  "{file} exists and is not a report of nopeday: choose another name": "{file} 已存在，而且不是 nopeday 的报告：请换一个名称",
  "{what} is left out from now on. Every scan still says how many vulnerabilities that hides.": "从现在起排除 {what}。每次扫描仍会说明因此隐藏了多少个漏洞。",
@@ -287,5 +285,10 @@
  "the new version is installed": "新版本已安装",
  "system packages without a fix": "尚无修复的系统软件包",
  "more urgent places: {count}": "其他紧急位置：{count}",
- "more places with a waiting fix: {count}": "其他已有更新的位置：{count}"
+ "more places with a waiting fix: {count}": "其他已有更新的位置：{count}",
+ "not listed any more, but the second look was not complete": "已不再列出，但第二次检查并不完整",
+ "the same command is also for: {names}": "同一命令也适用于：{names}",
+ "The program {name} was not found, so this step ends here.": "找不到程序 {name}，因此这一步到此为止。",
+ "{file} cannot be written: {error}": "无法写入 {file}：{error}",
+ "{file} cannot be written: there is no such folder, or no right to write there": "无法写入 {file}：没有这个文件夹，或者没有写入权限"
 }

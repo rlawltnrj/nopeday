@@ -47,8 +47,9 @@ see everything: `sudo "$(command -v nopeday)" scan`.
 | `nopeday schedule` | shows how to scan every day; `--install` sets it up, and `nopeday last` shows the result |
 
 `nopeday fix` runs only updates of `apt`, `apk`, `nvm`, `uv`, `pipx` and `conda` (there also `pip`), and of npm itself.
-It needs a terminal, so no script and no AI can say yes by accident, and without an answer nothing happens. What could
-break a website or a project of yours (WordPress, Composer, npm and `pip` in a project, containers) is shown for you to
+It needs a terminal, so no script and no AI can say yes by accident, and without an answer nothing happens. It only
+touches places you have set up: your own nvm, uv and pipx folders and the environments conda has noted. A folder you merely
+downloaded may bring its own `npm` or `conda`, so nothing in it is ever started. What could break a website or a project of yours (WordPress, Composer, npm and `pip` in a project, containers) is shown for you to
 do, because somebody has to see whether everything still works. An update can always go wrong: have a backup.
 
 ## What it looks at
@@ -136,7 +137,8 @@ Measured on 2026-12-23, on one Ubuntu 24.04 machine (WSL) with about 2,100 disti
 | 10 container images against Grype, vulnerabilities with a fix | everything Grype found, except 5 in Python itself whose entries our source had withdrawn. 70 more: 61 published in the last two weeks that Grype did not have yet (30 of them the same 15 of PHP in two images), 4 that only Ubuntu Pro has fixed, and 5 in Python itself, of which at least 1 is a false alarm |
 | 11 Node.js and Python programs, started in different ways or not at all: running? open to the network? | all right as root; as an ordinary user 2 right and 9 "cannot tell", because the programs belonged to others. Before this test 3 kinds of start were missed |
 | A real WordPress 6.4.1 site with 5 old and 2 new plugins, 2 themes and a Composer project | nothing wrong after a fix: old plugins from before 2022 were first passed over in silence, now nopeday says that the public list does not reach back that far |
-| `nopeday fix` in two containers with old versions, a yes to everything, then another look | system packages, a uv tool, and a conda environment with Python, Node.js and pip packages: nothing known left. For nvm and uv the new version is installed and the old one stays, as nopeday says. The first tries found several mistakes, among them names that conda refuses, which 0.1.0 still showed |
+| `nopeday fix` in containers with old versions, a yes to everything, then another look | system packages, a uv tool, and a conda environment with Python, Node.js and pip packages: nothing known left. For nvm and uv the new version is installed and the old one stays, as nopeday says. The first tries found several mistakes, among them names that conda refuses, which 0.1.0 still showed |
+| The same with downloaded folders that look like nvm, Node.js and conda and bring programs of their own | none of these programs was started. A review before the release had found that they would have been |
 | Order of 8,914 pairs of Debian versions against `dpkg` | the same |
 
 Is it better than just asking an AI? For one CVE, hardly. Claude Code answered 13 new questions about this machine with

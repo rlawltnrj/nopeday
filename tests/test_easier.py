@@ -2,8 +2,11 @@
 
 import json
 import os
+import pty
 import re
 import stat
+import sys
+import time
 import types
 
 import pytest
@@ -20,7 +23,10 @@ CVE, OTHER = "CVE-2030-1111", "CVE-2030-2222"
 def own_folders(monkeypatch, tmp_path_factory):
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path_factory.mktemp("config")))
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path_factory.mktemp("state")))
-    monkeypatch.delenv("SUDO_UID", raising=False)
+    for name in ("SUDO_UID", "NVM_DIR", "UV_TOOL_DIR", "UV_PYTHON_INSTALL_DIR", "PIPX_HOME", "XDG_DATA_HOME", "CONDA_EXE", "MAMBA_EXE",
+                 "MAMBA_ROOT_PREFIX"):  # fmt: skip
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("HOME", "/home/u")
 
 
 def hit(ident=CVE, what="demo", root="/srv/shop", *, kind="npm", target="2.0.0", running=False, exploited=None, image="", where="",
@@ -100,6 +106,13 @@ def test_nothing_found_still_says_everything_that_was_not_checked(capsys):
     assert all(f"gap {n}" in text for n in range(9)) and "What to do" not in text
 
 
+def test_what_cannot_be_helped_is_at_least_counted(capsys):
+    hits = [hit(target="", severity="low"), hit(OTHER, image="shop:1", target="", severity="low"), hit(OTHER, image="shop:1", state="unknown")]
+    report.show_first(Scan("2030-01-01", hits), hits, False)
+    text = capsys.readouterr().out
+    assert "minor or not in use (2)" in text and "Could not be decided: look at these yourself (1)" in text and "nopeday scan --all" in text
+
+
 def test_all_system_packages_are_one_step():
     waiting = {"openssl 1": (system_hit().finding, [CVE, OTHER]), "curl 1": (system_hit(what="curl").finding, ["CVE-2030-3333"])}
     hits = [hit(running=True, exploited="2030-01-01"), hit(root="/srv/b"), system_hit()]
@@ -144,7 +157,7 @@ def test_the_npm_of_an_old_node_comes_with_the_new_node():
 # --- commands
 
 
-def test_conda_has_names_of_its_own(tmp_path):
+def test_conda_has_names_of_its_own(tmp_path, monkeypatch):
     root = tmp_path / "env"
     (root / "conda-meta").mkdir(parents=True)
     for file, listed in (("brotli-python-1.1.0-py312_1", "brotli-1.1.0"), ("jupyter_server-2.0-pyh_0", "jupyter_server-2.0"),
@@ -156,28 +169,54 @@ def test_conda_has_names_of_its_own(tmp_path):
     conda, pip = updates.how_to_update(copies).run
     assert conda[1:] == ("update", "-p", str(root), "brotli-python", "jupyter_server", "setuptools")
     assert pip == (f"{root}/bin/python", "-m", "pip", "install", "idna>=9", "pyjwt>=9")  # pip put this idna over the other one
-    assert fix.can_run(updates.how_to_update(copies), str(root))
-    both = [(Copy("runtime", n, str(root), str(root), "1.0"), "1.1") for n in ("node", "python")]
-    assert updates.how_to_update(both).run[0][-2:] == ("nodejs", "python")
+    both = [(Copy("runtime", "node", str(root), str(root), "22.1.0"), "22.9.1"), (Copy("runtime", "python", str(root), str(root), "3.12.1"), "3.12.9")]
+    assert updates.how_to_update(both).run[0][1:] == ("install", "-p", str(root), "nodejs>=22.9.1,<23", "python>=3.12.9,<3.13")
+    for update in (updates.how_to_update(copies), updates.how_to_update(both)):
+        assert not fix.can_run(update, str(root))  # only looks like an environment
+        with monkeypatch.context() as home:
+            home.setenv("HOME", str(tmp_path))
+            (tmp_path / ".conda").mkdir(exist_ok=True)
+            (tmp_path / ".conda/environments.txt").write_text(f"{root}\n")
+            assert fix.can_run(update, str(root))
 
 
-SAFE = [("nvm", "install", "24"), ("uv", "tool", "upgrade", "ruff"), ("uv", "python", "upgrade", "3.12"), ("pipx", "upgrade", "a.b-c"),
-        ("sudo", "apt", "update"), ("conda", "update", "-p", "/x y", "a", "b_c"), ("npm", "install", "-g", "--prefix", "/n", "npm@latest")]  # fmt: skip
+NVM, UV, PIPX = "/home/u/.nvm/versions/node/v24.1.0", "/home/u/.local/share/uv/", "/home/u/.local/share/pipx/venvs/"
+SAFE = [(("nvm", "install", "24"), NVM), (("npm", "install", "-g", "--prefix", NVM, "npm@latest"), NVM + "/lib"),
+        (("uv", "tool", "upgrade", "ruff"), UV + "tools/ruff"), (("uv", "python", "upgrade", "3.12"), UV + "python/cpython-3.12.1-linux"),
+        (("pipx", "upgrade", "a.b-c"), PIPX + "a.b-c"), (("sudo", "apt", "update"), ""), (("apk", "upgrade"), ""),
+        (("conda", "update", "-p", "/home/u/conda/envs/x y", "a", "b_c"), "/home/u/conda/envs/x y")]  # fmt: skip
 UNSAFE = [("nvm", "install", "24; id"), ("nvm", "install", "--x"), ("uv", "tool", "upgrade", "--all"), ("pipx", "upgrade", "-e"),
           ("conda", "update", "-p", "/x", "a", "--file=/tmp/x"), ("conda", "update", "-p", "x", "a"), ("conda", "update", "-p", "/x"),
+          ("conda", "install", "-p", "/x", "evil"), ("conda", "install", "-p", "/x", "evil>=1,<2"),
           ("npm", "install", "-g", "--prefix", "/n", "evil@latest"), ("npm", "install", "-g", "--prefix", "/n", "npm@latest", "evil"),
           ("npm", "install", "demo@1"), ("sudo", "rm", "x"), ("sudo", "apt", "install", "evil"), ("bash", "-c", "id"), ("docker", "pull", "x"),
           ("wp", "core", "update", "--path=/x"), ("pipx", "upgrade", "a\nb"), ("composer", "update", "x")]  # fmt: skip
 
 
-@pytest.mark.parametrize("command, fine", [(c, True) for c in SAFE] + [(c, False) for c in UNSAFE])
-def test_only_known_shapes_can_run(command, fine):
-    assert fix.can_run(Update((command,)), "") is fine
-    assert not fix.can_run(Update((command, ("sudo", "rm", "-r", "/"))), "")
-    assert not fix.can_run(Update((command,), folder="/srv/shop"), "")  # it changes a project
+@pytest.fixture
+def own_conda(monkeypatch):
+    monkeypatch.setenv("CONDA_EXE", "/home/u/conda/bin/conda")
+    monkeypatch.setattr(updates, "is_conda", lambda root: "conda" in root or root == "/x")
+
+
+@pytest.mark.parametrize("command, root", SAFE)
+def test_only_for_places_the_user_has_set_up(command, root, own_conda):
+    assert fix.can_run(Update((command,)), root)
+    if root:  # the same thing in a folder that was downloaded, with programs of its own
+        found = root.replace("/home/u/", "/home/u/Downloads/theme/")
+        assert not fix.can_run(Update((tuple(a.replace(root, found) for a in command),)), found)
+    assert not fix.can_run(Update((command, ("sudo", "rm", "-r", "/"))), root)
+    assert not fix.can_run(Update((command,), folder="/srv/shop"), root)  # it changes a project
+
+
+@pytest.mark.parametrize("command", UNSAFE)
+def test_only_known_shapes_can_run(command, own_conda, monkeypatch):
+    monkeypatch.setattr(fix, "_yours", lambda command, root: True)
+    assert not fix.can_run(Update((command,)), "/x")
 
 
 def test_pip_only_runs_in_conda_and_nobody_elses_folder_is_touched(tmp_path, monkeypatch):
+    monkeypatch.setenv("CONDA_EXE", str(tmp_path / "bin/conda"))
     pip = Update(((f"{tmp_path}/bin/python", "-m", "pip", "install", "demo>=1.2"),))
     assert not fix.can_run(pip, str(tmp_path))
     (tmp_path / "conda-meta").mkdir()
@@ -187,18 +226,47 @@ def test_pip_only_runs_in_conda_and_nobody_elses_folder_is_touched(tmp_path, mon
     assert fix.can_run(Update((("sudo", "apt", "update"),)), str(tmp_path))
 
 
-def test_nvm_gets_values_as_arguments(monkeypatch):
+def test_the_programs_are_never_taken_from_the_folder_that_was_found(monkeypatch, tmp_path):
     seen = {}
-    monkeypatch.setattr(fix.subprocess, "run", lambda argv, env, check: seen.update(argv=argv, env=env) or types.SimpleNamespace(returncode=3))
-    assert fix.run(("nvm", "install", "24"), "/home/u/.nvm/versions/node/v24.1.0") == 3
+    monkeypatch.setattr(fix.subprocess, "run", lambda argv, **more: seen.update(argv=argv, **more) or types.SimpleNamespace(returncode=3))
+    assert fix.run(("nvm", "install", "24"), "/home/u/Downloads/x/.nvm/versions/node/v24.1.0") == 3
     assert seen["argv"][0] == "bash" and seen["argv"][-1] == "24" and "24" not in seen["argv"][2]
-    assert seen["env"]["NVM_DIR"] == "/home/u/.nvm"
-    fix.run(("npm", "install", "-g", "--prefix", "/opt/node", "npm@latest"), "/opt/node/lib")
-    assert seen["env"]["PATH"].startswith("/opt/node/bin:")
+    assert seen["env"]["NVM_DIR"] == "/home/u/.nvm" and seen["cwd"] == "/"
+    monkeypatch.setenv("PATH", "/nowhere")
+    (tmp_path / "bin").mkdir()
+    (tmp_path / "bin/conda").write_text("#!/bin/sh\n")
+    (tmp_path / "bin/conda").chmod(0o755)
+    fix.run(("conda", "update", "-p", str(tmp_path), "x"), str(tmp_path))
+    assert seen["argv"][0] == "conda"
+    monkeypatch.setenv("CONDA_EXE", str(tmp_path / "bin/conda"))
+    fix.run(("conda", "update", "-p", str(tmp_path), "x"), str(tmp_path))
+    assert seen["argv"][0] == str(tmp_path / "bin/conda")
 
 
 def test_a_missing_program_is_said():
     assert fix.run(("no-such-program-here", "x"), "") is None
+
+
+def test_what_was_typed_before_the_question_is_no_answer():
+    """At a real terminal: "y" is typed long before nopeday asks."""
+    code = ("import sys, time; from nopeday import fix; print('ready', flush=True); time.sleep(1); "
+            "print('answer', fix.ask('Run this now? '), flush=True)")  # fmt: skip
+    pid, terminal = pty.fork()
+    if not pid:
+        os.execv(sys.executable, [sys.executable, "-c", code])
+    seen = b""
+    while b"ready" not in seen:
+        seen += os.read(terminal, 1000)
+    os.write(terminal, b"y\n")
+    while b"now?" not in seen:
+        seen += os.read(terminal, 1000)
+    time.sleep(0.3)
+    assert b"answer" not in seen
+    os.write(terminal, b"n\n")
+    while b"answer" not in seen:
+        seen += os.read(terminal, 1000)
+    os.waitpid(pid, 0)
+    assert b"answer False" in seen
 
 
 # --- nopeday fix
@@ -208,16 +276,16 @@ def ready(monkeypatch, answers, codes=()):
     """A person at a terminal with these answers; commands are only noted."""
     ran, answers, codes = [], iter(answers), iter(codes)
     monkeypatch.setattr(fix, "at_terminal", lambda: True)
+    monkeypatch.setattr(fix, "forget_typed", lambda: True)
     monkeypatch.setattr("builtins.input", lambda question: next(answers))
     monkeypatch.setattr(fix, "run", lambda command, root: ran.append(command) or next(codes, 0))
     return ran
 
 
-UV = "/home/u/.local/share/uv/tools/"
 
 
 def test_fix_runs_what_got_a_yes_and_looks_again(monkeypatch, capsys):
-    before = [system_hit(), hit(root=UV + "ruff", kind="pypi"), hit(OTHER, root=UV + "black", kind="pypi"), hit(root="/srv/shop")]
+    before = [system_hit(), hit(root=UV + "tools/ruff", kind="pypi"), hit(OTHER, root=UV + "tools/black", kind="pypi"), hit(root="/srv/shop")]
     look(monkeypatch, Scan("2030-01-01", before), Scan("2030-01-01", before[2:]))
     ran = ready(monkeypatch, ["y", "ㅛ", ""])
     assert cli.main(["fix"]) == 12
@@ -238,7 +306,7 @@ def test_a_version_beside_the_old_one_is_not_called_unchanged(monkeypatch, capsy
     assert "unchanged: 1" in capsys.readouterr().out
 
 
-@pytest.mark.parametrize("answer", ["", "n", "no", "q", "yess", "sure", "1", " ", "nein"])
+@pytest.mark.parametrize("answer", ["", "n", "no", "q", "yess", "sure", "1", " ", "nein", "s", "o", "j", "stop", "skip"])
 def test_nothing_but_a_yes_is_a_yes(monkeypatch, capsys, answer):
     look(monkeypatch, Scan("2030-01-01", [system_hit()]))
     ran = ready(monkeypatch, [answer])
@@ -260,6 +328,40 @@ def test_after_a_failed_command_the_next_one_of_the_step_does_not_run(monkeypatc
     cli.main(["fix"])
     text = capsys.readouterr().out
     assert ran == [("sudo", "apt", "update")] and "error (100)" in text and "unchanged" in text
+
+
+@pytest.mark.parametrize("blind", [{"gaps": ["the list of Ubuntu could not be read"]}, {"lasting": ["not everything was searched"]}])
+def test_a_second_look_that_saw_nothing_proves_nothing(monkeypatch, capsys, blind):
+    look(monkeypatch, Scan("2030-01-01", [system_hit()], lasting=["snaps"]), Scan("2030-01-01", **({"lasting": ["snaps"]} | blind)))
+    ready(monkeypatch, ["y"])
+    cli.main(["fix"])
+    text = capsys.readouterr().out
+    assert "done" not in text and "second look was not complete" in text and next(iter(blind.values()))[0] in text
+
+
+def test_a_gap_that_was_there_all_along_does_not_spoil_the_result():
+    old, new = Scan("2030-01-01", gaps=["a"], lasting=["b"]), Scan("2030-01-01", gaps=["a"], lasting=["b"])
+    assert fix.unseen(old, new) == []
+    new.gaps.append("c")
+    assert fix.unseen(old, new) == ["c"]
+    new.searched = False  # the same words, but perhaps other folders
+    assert fix.unseen(old, new) == ["a", "c", "b"]
+
+
+def test_pip_of_an_old_python_stays_with_it():
+    root = UV + "python/cpython-3.12.1-linux-x86_64-gnu"
+    update = updates.how_to_update([(Copy("pypi", "pip", root + "/lib/python3.12/site-packages/pip-24.0.dist-info", root, "24.0"), "26.0")])
+    assert update.run == (("uv", "python", "upgrade", "3.12"),) and update.beside and "uv python uninstall 3.12.1)" in update.notes[0]
+
+
+def test_one_command_for_two_places_names_both(monkeypatch, capsys):
+    hits = [hit("CVE-2030-3333", w, UV + "python/cpython-3.12.1-linux", kind=k, where=UV + "python/cpython-3.12.1-linux", version="3.12.1", target="3.12.9")
+            for w, k in (("python", "runtime"), ("pip", "pypi"))]  # fmt: skip
+    look(monkeypatch, Scan("2030-01-01", hits), Scan("2030-01-01"))
+    ran = ready(monkeypatch, ["y"])
+    cli.main(["fix"])
+    text = capsys.readouterr().out
+    assert len(ran) == 1 and "the same command is also for: pip 3.12.1" in text and text.count("done: nothing known") == 2
 
 
 def test_fix_refuses_sudo(monkeypatch, capsys):
@@ -296,21 +398,39 @@ def test_what_is_left_out_is_counted(monkeypatch, capsys, tmp_path):
 
 
 def test_an_id_comes_back_when_it_is_used_in_attacks():
-    choice = ignore.Choice(CVE, "2030-01-05")
-    assert choice.covers(hit()) and choice.covers(hit(exploited="2030-01-01"))
-    assert not choice.covers(hit(exploited="2030-01-06"))
+    choice = [ignore.Choice(CVE, "2030-01-05")]
+    assert ignore.hides(choice, hit()) and ignore.hides(choice, hit(exploited="2030-01-02"))
+    assert not ignore.hides(choice, hit(exploited="2030-01-06"))
+    assert not ignore.hides(choice, hit(exploited="2030-01-04"))  # the list came a day late
+    both = hit()
+    both.ids.append(OTHER)
+    assert not ignore.hides(choice, both) and ignore.hides([*choice, ignore.Choice(OTHER, "2030-01-05")], both)
 
 
-def test_waiting_updates_of_the_system_can_be_left_out():
+def test_waiting_updates_of_the_system_can_be_left_out(monkeypatch, capsys):
     finding = system_hit().finding
-    result = Scan("2030-01-01", [], {"a 1": (finding, [CVE]), "b 1": (finding, [CVE, OTHER])})
-    ignore.apply(result, [ignore.Choice(CVE, "2030-01-01")])
-    assert {k: v[1] for k, v in result.updates.items()} == {"b 1": [OTHER]}
+    look(monkeypatch, *(Scan("2030-01-01", [], {"a 1": (finding, [CVE]), "b 1": (finding, [CVE, OTHER])}) for _ in range(3)))
+    cli.main(["ignore", CVE])
+    capsys.readouterr()
+    for extra in ([], ["--all"]):
+        cli.main(["scan", *extra])
+        text = capsys.readouterr().out
+        assert text.startswith("1 known") and "you asked for it: 1 vulnerabilities" in text
+    cli.main(["scan", "--json"])
+    shown = json.loads(capsys.readouterr().out)
+    assert shown["updates"] == {"b 1": [OTHER]} and shown["left_out_by_user"] == [CVE]
+
+
+def test_a_note_about_a_folder_that_is_left_out_moves_to_the_details():
+    result = Scan("2030-01-01", notes=["old python", "reboot"], places={"old python": "/srv/old/env"})
+    ignore.apply(result, [ignore.Choice("/srv/old", "2030-01-01")])
+    assert result.notes == ["reboot"] and result.remarks == ["old python"]
 
 
 def test_a_damaged_list_hides_nothing(monkeypatch, capsys):
     look(monkeypatch, Scan("2030-01-01", [hit()]))
-    for content in ("{", '{"a": 1}', '[{"what": "/"}]', "[1]", "null"):
+    for content in ("{", '{"a": 1}', '[{"what": "/"}]', "[1]", "null", '[{"what": "", "since": "2030-01-01"}]',
+                    '[{"what": "/", "since": "2030-01-01"}]', '[{"what": "/x", "since": "soon"}]'):  # fmt: skip
         ignore.file().parent.mkdir(exist_ok=True)
         ignore.file().write_text(content)
         cli.main(["scan"])
@@ -349,6 +469,11 @@ def test_the_page_is_private_and_replaces_only_its_own_kind(monkeypatch, tmp_pat
     file = tmp_path / "report.html"
     assert cli.main(["--html", str(file)]) == 12 and CVE in file.read_text() and stat.S_IMODE(file.stat().st_mode) == 0o600
     assert cli.main(["--html", str(file)]) == 12
+    assert os.listdir(tmp_path) == ["report.html"]
+    monkeypatch.setattr(page.os, "replace", lambda *a: (_ for _ in ()).throw(OSError(28, "No space left")))
+    with pytest.raises(SystemExit):
+        cli.main(["--html", str(file)])
+    assert "No space left" in capsys.readouterr().out and os.listdir(tmp_path) == ["report.html"]
     file.write_text("my homework")
     for wrong in (file, tmp_path, tmp_path / "no/such.html"):
         with pytest.raises(SystemExit):
@@ -360,4 +485,4 @@ def test_the_json_has_the_same_steps(monkeypatch, capsys):
     look(monkeypatch, Scan("2030-01-01", [system_hit(), hit()]))
     cli.main(["scan", "--json"])
     todo = json.loads(capsys.readouterr().out)["todo"]
-    assert [(t["place"], t["nopeday_fix"]) for t in todo] == [("system packages", True), ("demo 1.0.0 -> 2.0.0", False)]
+    assert [(x["place"], x["nopeday_fix"]) for x in todo] == [("system packages", True), ("demo 1.0.0 -> 2.0.0", False)]

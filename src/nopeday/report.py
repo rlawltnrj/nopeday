@@ -106,7 +106,7 @@ def show(record: Record, report: judge.Report, limit: int) -> None:
                 say_fix(f.fix, "    ")
         if len(items) > limit:
             say("  " + t("... and {count} more; use --all", count=len(items) - limit))
-    _gaps(report.gaps)
+    show_gaps(report.gaps)
     if report.verdict not in (judge.FIXED, judge.ABSENT):
         say("\n" + t("Until it is patched (published advice, not tested here):"))
         for s in record.stopgaps:
@@ -123,7 +123,7 @@ def show(record: Record, report: judge.Report, limit: int) -> None:
         say(f"! {e}")
 
 
-def _gaps(gaps: list[str]) -> None:
+def show_gaps(gaps: list[str]) -> None:
     if gaps:
         say("\n" + t("Not checked:"))
         for g in dict.fromkeys(gaps):
@@ -337,11 +337,11 @@ def show_first(result: Scan, hits: list[Hit], new_only: bool, limit: int = 5) ->
         say("\n" + t("What to do first"))
         show_steps(todo[:limit])
     rest = todo[limit:]
-    here = [h for h in hits if not h.finding.image]
+    tiers = {**{k: TITLES[k] for k in ("watch", "possible")}, "minor": "No fix yet, and minor or not in use"}
     more = [t("more urgent places: {count}", count=n) if (n := sum(s.urgent for s in rest)) else "",
             t("more places with a waiting fix: {count}", count=n) if (n := sum(not s.urgent for s in rest)) else "",
-            *(f"{t(TITLES[tier])} ({n})" if (n := len(groups([h for h in here if h.tier == tier], place))) else ""
-              for tier in ("watch", "possible"))]  # fmt: skip
+            *(f"{t(title)} ({n})" if (n := len(groups([h for h in hits if h.tier == tier], lambda h: (h.finding.image, place(h))))) else ""
+              for tier, title in tiers.items())]  # fmt: skip
     if any(more):
         say("\n" + t("Also here"))
         for text in filter(None, more):
@@ -355,7 +355,7 @@ def show_first(result: Scan, hits: list[Hit], new_only: bool, limit: int = 5) ->
         say("  " + t("... and {count} more; use --all", count=len(notes) - 4))
     gaps = list(dict.fromkeys(result.gaps + result.lasting))
     few = gaps if not hits else gaps[:3]  # "0" must not be read as "all is well"
-    _gaps(few)
+    show_gaps(few)
     if len(gaps) > len(few):
         say("  " + t("... and {count} more; use --all", count=len(gaps) - len(few)))
     say()
@@ -367,16 +367,16 @@ def show_first(result: Scan, hits: list[Hit], new_only: bool, limit: int = 5) ->
 
 
 def show_hidden(result: Scan) -> None:
-    if result.hidden:
+    if result.left_out:
         urgent = sum(s.urgent for s in steps(Scan(result.since), result.hidden))
         say(t("Left out because you asked for it: {count} vulnerabilities, urgent places: {urgent} (list: {command})",
-              count=len(ids(result.hidden)), urgent=urgent, command="nopeday ignore"))  # fmt: skip
+              count=len(result.left_out), urgent=urgent, command="nopeday ignore"))  # fmt: skip
 
 
 def show_scan(result: Scan, hits: list[Hit], new_only: bool, limit: int) -> None:
     _count(result, hits, new_only)
     if not hits:
-        _gaps(result.gaps + result.lasting)  # "0" must not be read as "all is well"
+        show_gaps(result.gaps + result.lasting)  # "0" must not be read as "all is well"
     here = [h for h in hits if not h.finding.image]
     # What is waiting in an urgent place is fixed by the same command, so it is said there and only once.
     places = {place(h) for h in here if h.tier == "urgent"}
@@ -406,5 +406,5 @@ def show_scan(result: Scan, hits: list[Hit], new_only: bool, limit: int) -> None
         say(f"* {n}")
     show_hidden(result)
     if hits:
-        _gaps(result.gaps + result.lasting)
+        show_gaps(result.gaps + result.lasting)
     say("\n" + t("Compared on this computer: {list}", list=", ".join(f"{k}: {n}" for k, n in result.examined.items())))

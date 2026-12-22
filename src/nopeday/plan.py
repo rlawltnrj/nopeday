@@ -124,7 +124,15 @@ def steps(result: Scan, hits: list[Hit]) -> list[Step]:
     if unfixed:
         names = list(dict.fromkeys(h.finding.what for h in unfixed))
         first = [next(h.ids[0] for h in unfixed if h.finding.what == n) for n in names[:3]]
-        out.append(Step(OPEN, unfixed, Update(notes=(_stopgap(first[0]), *(f"nopeday check {i}" for i in first[1:]))), 0, set(ids(unfixed))))
+        out.append(
+            Step(
+                OPEN,
+                unfixed,
+                Update(notes=(_stopgap(first[0]), *(f"nopeday check {i}" for i in first[1:]))),
+                0,
+                set(ids(unfixed)),
+            )
+        )
     taken = {id(h) for h in [*ours, *unfixed]}
     nodes = {h.finding.root for h in here if (h.finding.kind, h.finding.what) == ("runtime", "node") and h.finding.fix}
     bundled: dict[str, list[Hit]] = {}

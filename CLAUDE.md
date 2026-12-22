@@ -16,8 +16,10 @@ security team, so every sentence it prints must be understandable without one.
 
 1. Everything but `nopeday fix` is read only, and nothing ever sends an exploit or a probe, not even to localhost.
    `fix.py` is the only module that runs an update: after a yes typed at a terminal for that very command, as a list of
-   arguments without a shell, and only in the shapes of `fix.KNOWN`. No flag may skip the question. What changes a project,
-   a website or a container stays a command that is shown. Try changes with `eval/fix.sh`, in a container.
+   arguments without a shell, only in the shapes of `fix.KNOWN`, and only for places the user has set up (`fix._yours`). Never
+   take the program to start from a folder that was found on the disk. No flag may skip the question, and what was typed
+   before it does not count. What changes a project, a website or a container stays a command that is shown. "done" needs a
+   second look without new gaps. Try changes with `eval/fix.sh` (`system`, `conda`, `hostile`), in containers.
 2. Every request goes through `net.Client` to a listed host. Never put a package name, version or path into one.
 3. What could not be checked is `UNKNOWN` or a gap, never `FIXED` or `ABSENT`. A new source or ecosystem needs a test
    for that. A reader that fails raises or adds to `Inventory.unread`; it never returns an empty list instead.

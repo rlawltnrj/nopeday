@@ -5,6 +5,7 @@ from __future__ import annotations
 import datetime as dt
 import html
 import os
+import tempfile
 from pathlib import Path
 
 from . import __version__, judge
@@ -138,8 +139,8 @@ def render(result: Scan, hits: list[Hit], now: dt.datetime | None = None) -> str
                        for key, (f, cves) in result.updates.items())  # fmt: skip
         body.append(f"<details><summary><b>{e(t('Security updates of system packages'))} ({len(result.updates)})</b></summary><div><table><tr>"
                     f"<th>{e(t('package'))}</th><th>{e(t('fixed in'))}</th><th>{e(t('vulnerabilities'))}</th></tr>{rows}</table></div></details>")  # fmt: skip
-    if result.hidden:
-        body.append(f"<p>{e(t('Left out by choice: {count} vulnerabilities.', count=len(ids(result.hidden))))}</p>")
+    if result.left_out:
+        body.append(f"<p>{e(t('Left out by choice: {count} vulnerabilities.', count=len(result.left_out)))}</p>")
     body.append(
         f"<p class='soft'>{e(t('This compares what is installed with public lists. That nothing is listed does not mean that it is safe.'))}</p>"
     )
@@ -151,8 +152,8 @@ def render(result: Scan, hits: list[Hit], now: dt.datetime | None = None) -> str
 
 def refuses(path: Path) -> str:
     """Why this file cannot be written. Somebody else's file must not be lost to a typing mistake."""
-    if not path.parent.is_dir() or path.is_dir():
-        return t("{file} cannot be written: there is no such folder, or it is a folder itself", file=path)
+    if not path.parent.is_dir() or path.is_dir() or not os.access(path.parent, os.W_OK):
+        return t("{file} cannot be written: there is no such folder, or no right to write there", file=path)
     try:
         with path.open(encoding="utf-8", errors="replace") as f:
             return (
@@ -168,7 +169,11 @@ def refuses(path: Path) -> str:
 
 def write(path: Path, result: Scan, hits: list[Hit]) -> None:
     text = render(result, hits)
-    part = path.with_name(path.name + ".part")
-    part.touch(mode=0o600)
-    part.write_text(text, encoding="utf-8")
-    part.replace(path)
+    handle, part = tempfile.mkstemp(dir=path.parent, prefix=".nopeday-")  # only for the user, and never an old file
+    try:
+        with open(handle, "w", encoding="utf-8") as f:
+            f.write(text)
+        os.replace(part, path)
+    except BaseException:
+        os.unlink(part)
+        raise

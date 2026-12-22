@@ -82,10 +82,12 @@ class Scan:
     gaps: list[str] = field(default_factory=list)  # what a source or an error kept from being checked this time
     odd: dict[str, list[str]] = field(default_factory=dict)  # kind of error -> the entries that caused it
     lasting: list[str] = field(default_factory=list)  # what cannot be checked here, today or tomorrow
+    searched: bool = True  # False: the search of the disk ran out of time
     notes: list[str] = field(default_factory=list)  # what else to do, or to know
     remarks: list[str] = field(default_factory=list)  # details for those who want everything
     places: dict[str, str] = field(default_factory=dict)  # note -> the folder it is about
     hidden: list[Hit] = field(default_factory=list)  # what the user chose to leave out, see ignore.py
+    left_out: set[str] = field(default_factory=set)  # its IDs, and those taken out of `updates`
 
 
 def _added(kev: dict[str, dict], ids: list[str]) -> str | None:
@@ -385,7 +387,8 @@ def _system(m: judge.Machine, since: dt.date, kev: dict[str, dict], scan: Scan) 
     if foreign:
         names = ", ".join(foreign[:6]) + (", ..." if len(foreign) > 6 else "")
         scan.gaps.append((f"{m.image}: " if m.image else "")
-                         + t("not built by {distribution}, so its security data does not apply: {names}",
+                         + t("{distribution}'s security data does not know these versions (from another archive, or only hours old), "
+                             "so they could not be judged: {names}",
                              distribution=tracker.distribution, names=names))  # fmt: skip
     if idle_kernels:
         scan.remarks.append(t("{count} installed kernels are not running and were left out", count=idle_kernels))
@@ -592,6 +595,7 @@ def scan(
     if m.tracker:
         _stage(out, _unlisted, machines, m.tracker, today, out)
     out.lasting += judge.inventory_gaps(m.inventory)
+    out.searched = m.inventory.complete
     for error, names in out.odd.items():
         out.gaps.append(t("{count} entries could not be compared ({error}): {names}", count=len(names), error=error,
                           names=", ".join(names[:6]) + (", ..." if names[6:] else "")))  # fmt: skip

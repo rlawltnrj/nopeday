@@ -80,7 +80,7 @@
  "there is no file with the new CVE records of {date}": "{date}의 새 CVE 기록 파일이 없습니다",
  "which WordPress versions are safe could not be read: {error}": "어떤 워드프레스 버전이 안전한지 읽지 못했습니다: {error}",
  "known security holes in this WordPress version": "이 워드프레스 버전에 알려진 보안 구멍이 있음",
- "not built by {distribution}, so its security data does not apply: {names}": "{distribution}가 만든 것이 아니라서 보안 정보를 적용할 수 없음: {names}",
+ "{distribution}'s security data does not know these versions (from another archive, or only hours old), so they could not be judged: {names}": "{distribution}의 보안 자료에 없는 버전이라 판단하지 못했습니다(다른 저장소에서 왔거나 나온 지 몇 시간 안 된 버전): {names}",
  "the newest WSL kernel version could not be read: {error}": "최신 WSL 커널 버전을 읽지 못했습니다: {error}",
  "this version of the system gets no regular security updates after {date}": "이 시스템 버전은 {date} 이후 정기 보안 업데이트가 끝납니다",
  "the list of exploited vulnerabilities could not be read: {error}": "실제 악용 중인 취약점 목록을 읽지 못했습니다: {error}",
@@ -212,7 +212,6 @@
  "Show one again: {command}": "다시 보이게 하기: {command}",
  "Start this without sudo: commands that need it ask for it themselves, and the others would leave files in your folders that belong to root.": "sudo 없이 실행하세요. 권한이 필요한 명령은 스스로 묻습니다. sudo로 실행하면 내 폴더에 root 소유 파일이 생깁니다.",
  "Start this without sudo. A scan with administrator rights uses the same list.": "sudo 없이 실행하세요. sudo로 점검할 때도 같은 목록을 씁니다.",
- "The program {name} was not found, so nothing was run.": "{name} 프로그램을 찾지 못해서 아무것도 실행하지 않았습니다.",
  "The report is in {file}. It lists what is installed here: pass it on only to people you trust with that.": "보고서를 {file}에 저장했습니다. 설치된 프로그램 목록이 들어 있으니 믿을 수 있는 사람에게만 보내세요.",
  "There is no command {name}.": "{name}(이)라는 명령은 없습니다.",
  "These could be run from here, but only at a terminal, where somebody can say yes:": "다음은 여기서 바로 실행할 수 있지만, 사람이 직접 답할 수 있는 터미널에서만 됩니다:",
@@ -278,7 +277,6 @@
  "{count} known vulnerabilities": "알려진 취약점 {count}개",
  "{count} known vulnerabilities concern this computer. What follows is sorted by what matters most.": "이 컴퓨터와 관련된 알려진 취약점이 {count}개 있습니다. 중요한 것부터 정리했습니다.",
  "{count} more updates": "업데이트 {count}개 더 보기",
- "{file} cannot be written: there is no such folder, or it is a folder itself": "{file}에 저장할 수 없습니다. 그런 폴더가 없거나, 폴더 이름입니다",
  "{file} could not be read: {error}": "{file}을(를) 읽지 못했습니다: {error}",
  "{file} exists and is not a report of nopeday: choose another name": "{file}은(는) 이미 있고 nopeday 보고서가 아닙니다. 다른 이름을 골라 주세요",
  "{what} is left out from now on. Every scan still says how many vulnerabilities that hides.": "이제부터 {what}은(는) 뺍니다. 그래도 점검할 때마다 몇 개가 가려졌는지는 알려 드립니다.",
@@ -287,5 +285,10 @@
  "the new version is installed": "새 버전을 설치했습니다",
  "system packages without a fix": "패치가 아직 없는 시스템 패키지",
  "more urgent places: {count}": "긴급한 곳 {count}군데 더",
- "more places with a waiting fix: {count}": "업데이트가 나와 있는 곳 {count}군데 더"
+ "more places with a waiting fix: {count}": "업데이트가 나와 있는 곳 {count}군데 더",
+ "not listed any more, but the second look was not complete": "이제 목록에 나오지 않지만, 두 번째 점검에서 다 보지는 못했습니다",
+ "the same command is also for: {names}": "같은 명령으로 함께 고쳐지는 것: {names}",
+ "The program {name} was not found, so this step ends here.": "{name} 프로그램을 찾지 못해서 이 단계는 여기서 끝냅니다.",
+ "{file} cannot be written: {error}": "{file}에 저장할 수 없습니다: {error}",
+ "{file} cannot be written: there is no such folder, or no right to write there": "{file}에 저장할 수 없습니다. 그런 폴더가 없거나, 그곳에 쓸 권한이 없습니다"
 }

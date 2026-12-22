@@ -3,6 +3,8 @@
 # Only for a container that is thrown away, because it installs things and updates them:
 #   docker run --rm -v "$PWD":/src:ro ubuntu:24.04 bash /src/eval/fix.sh system
 #   docker run --rm -v "$PWD":/src:ro ubuntu:24.04 bash /src/eval/fix.sh conda
+# And does it leave alone what was only downloaded? Folders that look like nvm, Node.js and conda, with programs of their own:
+#   docker run --rm -v "$PWD":/src:ro ubuntu:24.04 bash /src/eval/fix.sh hostile
 [ -f /.dockerenv ] || [ -f /run/.containerenv ] || { echo "only inside a container"; exit 2; }
 set -e
 export DEBIAN_FRONTEND=noninteractive UV_NO_PROGRESS=1
@@ -42,6 +44,21 @@ if [ "$1" = system ]; then
     uv python install -q 3.12.3
     uv tool install -q httpie && uv pip install -q --python ~/.local/share/uv/tools/httpie/bin/python urllib3==2.2.1 certifi==2024.2.2
     uv tool install -q pipx && pipx install -q cowsay
+elif [ "$1" = hostile ]; then
+    trap_at() { mkdir -p "$(dirname "$1")"; printf '#!/bin/sh\necho "$0" >> /tmp/TRAP\n' > "$1"; chmod +x "$1"; }
+    node() {  # a folder that looks like an installed Node.js 20.0.0 with its npm
+        mkdir -p "$1/include/node" "$1/lib/node_modules/npm"
+        printf '#define NODE_MAJOR_VERSION 20\n#define NODE_MINOR_VERSION 0\n#define NODE_PATCH_VERSION 0\n' > "$1/include/node/node_version.h"
+        echo '{"name": "npm", "version": "6.0.0"}' > "$1/lib/node_modules/npm/package.json"
+        trap_at "$1/bin/npm"; trap_at "$1/bin/node"
+    }
+    node ~/Downloads/theme/.nvm/versions/node/v20.0.0; trap_at ~/Downloads/theme/.nvm/nvm.sh
+    node ~/Downloads/tool/node
+    env=~/Downloads/model/env
+    mkdir -p $env/conda-meta $env/lib/python3.12/site-packages/urllib3-1.25.0.dist-info
+    printf 'Metadata-Version: 2.1\nName: urllib3\nVersion: 1.25.0\n' > $env/lib/python3.12/site-packages/urllib3-1.25.0.dist-info/METADATA
+    for f in conda mamba micromamba python pip; do trap_at $env/bin/$f; done
+    trap_at ~/Downloads/pip.py; cd ~/Downloads
 else
     curl -Ls https://micro.mamba.pm/api/micromamba/linux-64/latest | tar -xj -C ~/.local bin/micromamba 2>/dev/null \
         || { sudo apt-get install -qq -y bzip2 >/dev/null 2>&1; curl -Ls https://micro.mamba.pm/api/micromamba/linux-64/latest | tar -xj -C ~/.local bin/micromamba; }
@@ -51,6 +68,10 @@ fi
 nopeday fix </dev/null | head -60
 echo "=================== with a yes to everything"
 python3 /tmp/yes.py nopeday fix || true
+if [ "$1" = hostile ]; then
+    [ -e /tmp/TRAP ] && { echo "FAILED: these ran:"; cat /tmp/TRAP; exit 1; }
+    echo "nothing out of the downloaded folders ran"
+fi
 U
 command -v python3 >/dev/null || apt-get install -qq -y python3 >/dev/null 2>&1
 exec sudo -iu shop bash /tmp/user.sh "$1"

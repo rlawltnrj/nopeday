@@ -80,7 +80,7 @@
  "there is no file with the new CVE records of {date}": "für {date} gibt es keine Datei mit neuen CVE-Einträgen",
  "which WordPress versions are safe could not be read: {error}": "welche WordPress-Versionen sicher sind, konnte nicht gelesen werden: {error}",
  "known security holes in this WordPress version": "bekannte Sicherheitslücken in dieser WordPress-Version",
- "not built by {distribution}, so its security data does not apply: {names}": "nicht von {distribution} gebaut, daher gelten dessen Sicherheitsdaten nicht: {names}",
+ "{distribution}'s security data does not know these versions (from another archive, or only hours old), so they could not be judged: {names}": "die Sicherheitsdaten von {distribution} kennen diese Versionen nicht (aus einem anderen Archiv oder erst Stunden alt), daher war kein Urteil möglich: {names}",
  "the newest WSL kernel version could not be read: {error}": "die neueste WSL-Kernelversion konnte nicht gelesen werden: {error}",
  "this version of the system gets no regular security updates after {date}": "diese Systemversion bekommt nach dem {date} keine regulären Sicherheitsupdates mehr",
  "the list of exploited vulnerabilities could not be read: {error}": "die Liste der ausgenutzten Schwachstellen konnte nicht gelesen werden: {error}",
@@ -212,7 +212,6 @@
  "Show one again: {command}": "Wieder anzeigen: {command}",
  "Start this without sudo: commands that need it ask for it themselves, and the others would leave files in your folders that belong to root.": "Starten Sie dies ohne sudo: Befehle, die es brauchen, fragen selbst danach, und die anderen würden in Ihren Ordnern Dateien hinterlassen, die root gehören.",
  "Start this without sudo. A scan with administrator rights uses the same list.": "Starten Sie dies ohne sudo; eine Prüfung mit sudo benutzt dieselbe Liste.",
- "The program {name} was not found, so nothing was run.": "Das Programm {name} wurde nicht gefunden, daher wurde nichts ausgeführt.",
  "The report is in {file}. It lists what is installed here: pass it on only to people you trust with that.": "Der Bericht liegt in {file}. Er führt auf, was hier installiert ist: Geben Sie ihn nur an Personen weiter, denen Sie vertrauen.",
  "There is no command {name}.": "Den Befehl {name} gibt es nicht.",
  "These could be run from here, but only at a terminal, where somebody can say yes:": "Dies könnte von hier aus laufen, aber nur in einem Terminal, in dem jemand Ja sagen kann:",
@@ -278,7 +277,6 @@
  "{count} known vulnerabilities": "{count} bekannte Schwachstellen",
  "{count} known vulnerabilities concern this computer. What follows is sorted by what matters most.": "{count} bekannte Schwachstellen betreffen diesen Computer. Das Folgende ist nach Wichtigkeit geordnet.",
  "{count} more updates": "{count} weitere Updates",
- "{file} cannot be written: there is no such folder, or it is a folder itself": "{file} kann nicht geschrieben werden: Den Ordner gibt es nicht, oder es ist selbst ein Ordner",
  "{file} could not be read: {error}": "{file} konnte nicht gelesen werden: {error}",
  "{file} exists and is not a report of nopeday: choose another name": "{file} ist schon vorhanden und kein Bericht von nopeday: Wählen Sie einen anderen Namen",
  "{what} is left out from now on. Every scan still says how many vulnerabilities that hides.": "{what} wird ab jetzt weggelassen. Jede Prüfung sagt weiterhin, wie viele Schwachstellen das verbirgt.",
@@ -287,5 +285,10 @@
  "the new version is installed": "die neue Version ist installiert",
  "system packages without a fix": "Systempakete ohne Korrektur",
  "more urgent places: {count}": "weitere dringende Stellen: {count}",
- "more places with a waiting fix: {count}": "weitere Stellen, an denen eine Korrektur wartet: {count}"
+ "more places with a waiting fix: {count}": "weitere Stellen, an denen eine Korrektur wartet: {count}",
+ "not listed any more, but the second look was not complete": "nicht mehr aufgeführt, aber die zweite Prüfung war nicht vollständig",
+ "the same command is also for: {names}": "derselbe Befehl gilt auch für: {names}",
+ "The program {name} was not found, so this step ends here.": "Das Programm {name} wurde nicht gefunden, daher endet dieser Schritt hier.",
+ "{file} cannot be written: {error}": "{file} kann nicht geschrieben werden: {error}",
+ "{file} cannot be written: there is no such folder, or no right to write there": "{file} kann nicht geschrieben werden: Den Ordner gibt es nicht, oder das Schreibrecht fehlt"
 }

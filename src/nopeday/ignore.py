@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import dataclasses
+import datetime as dt
 import json
 import os
 import pwd
+import re
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -19,14 +21,20 @@ class Choice:
     since: str
     reason: str = ""
 
-    def covers(self, h: Hit) -> bool:
-        if ID.fullmatch(self.what):
-            # Somebody who judged it harmless did not know yet that it would be used in attacks.
-            return self.what in h.ids and not (h.exploited and h.exploited >= self.since)
-        return not h.finding.image and any(self.holds(p) for p in (h.finding.where, h.finding.root))
+    @property
+    def is_id(self) -> bool:
+        return bool(ID.fullmatch(self.what))
+
+    def covers(self, ident: str, exploited: str | None) -> bool:
+        # Somebody who judged it harmless did not know yet that it would be used in attacks. CISA's list can be days late.
+        return self.what == ident and not (
+            exploited and exploited >= str(dt.date.fromisoformat(self.since) - dt.timedelta(days=2))
+        )
 
     def holds(self, path: str) -> bool:
-        return any(path == f or path.startswith(f + "/") for f in {self.what, os.path.realpath(self.what)})
+        return not self.is_id and any(
+            path == f or path.startswith(f + "/") for f in {self.what, os.path.realpath(self.what)}
+        )
 
 
 def file() -> Path:
@@ -41,7 +49,12 @@ def load() -> list[Choice]:
     """ValueError: the file is there, but cannot be understood."""
     try:
         data = json.loads(file().read_text(encoding="utf-8"))
-        return [Choice(str(d["what"]), str(d["since"]), str(d.get("reason") or "")) for d in data]
+        choices = [
+            Choice(str(d["what"]), str(dt.date.fromisoformat(d["since"])), str(d.get("reason") or "")) for d in data
+        ]
+        if odd := [c.what for c in choices if not c.is_id and not re.fullmatch(r"/.*[^/]", c.what)]:
+            raise ValueError(repr(odd[0]))
+        return choices
     except FileNotFoundError:
         return []
     except (OSError, KeyError, TypeError, AttributeError) as exc:
@@ -59,20 +72,31 @@ def save(choices: list[Choice]) -> None:
     part.replace(path)
 
 
-def apply(result: Scan, choices: list[Choice]) -> list[Hit]:
-    """Takes these out of the result and returns them."""
+def hides(choices: list[Choice], h: Hit) -> bool:
+    """A hit can carry several IDs; then every one of them has to be left out."""
+    f = h.finding
+    if not f.image and any(c.holds(p) for c in choices for p in (f.where, f.root)):
+        return True
+    return all(any(c.covers(i, h.exploited) for c in choices) for i in h.ids)
+
+
+def apply(result: Scan, choices: list[Choice]) -> None:
+    """Moves these out of the result, to where they are still counted."""
     if not choices:
-        return []
-    hidden = [h for h in result.hits if any(c.covers(h) for c in choices)]
-    gone = {id(h) for h in hidden}
+        return
+    result.hidden = [h for h in result.hits if hides(choices, h)]
+    gone = {id(h) for h in result.hidden}
     result.hits = [h for h in result.hits if id(h) not in gone]
-    left = {i for h in result.hits for i in h.ids}  # an ID that is shown again must also count again
-    unwanted = {c.what for c in choices} - left
+    result.left_out = {i for h in result.hidden for i in h.ids}
+    shown = {i for h in result.hits for i in h.ids}  # an ID that is shown in spite of the choice also counts
+    unwanted = {c.what for c in choices} - shown
     for key, (finding, cves) in list(result.updates.items()):
+        result.left_out |= unwanted & set(cves)
         kept = [c for c in cves if c not in unwanted]
         if kept:
             result.updates[key] = (finding, kept)
         else:
             del result.updates[key]
-    result.notes = [n for n in result.notes if not any(c.holds(result.places.get(n, "")) for c in choices)]
-    return hidden
+    quiet = [n for n in result.notes if any(c.holds(result.places.get(n, "")) for c in choices)]
+    result.notes = [n for n in result.notes if n not in quiet]
+    result.remarks += quiet

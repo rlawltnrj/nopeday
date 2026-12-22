@@ -78,7 +78,12 @@ _UNPACKED = re.compile(r"(.*/pkgs/(?:https?/.+?/(?:noarch|(?:linux|osx|win)-[a-z
 
 @functools.cache
 def _is_download(folder: str) -> bool:
-    return os.path.exists(os.path.join(folder, "info", "index.json"))
+    """conda names the folder after what its index says. A project in a folder "pkgs" does not."""
+    try:
+        index = json.loads(Path(folder, "info", "index.json").read_text(encoding="utf-8"))
+        return os.path.basename(folder) == f"{index['name']}-{index['version']}-{index['build']}"
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
 
 
 def downloaded(path: str) -> bool:
