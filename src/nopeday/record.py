@@ -278,6 +278,18 @@ class Collector:
                 if isinstance(found, dict):
                     self._github(record, found, "project advisory")
 
+    def _plugins(self, record: Record) -> None:
+        """OSV has WordPress plugins since 2022 only. Older CVE records at least link to the plugin."""
+        places = (r"https?://(?:[\w-]+\.)?wordpress\.org/(plugin|theme)s/([\w-]+)",
+                  r"https?://(plugin|theme)s\.trac\.wordpress\.org/(?:browser|changeset/\d+)/([\w-]+)")  # fmt: skip
+        found = [m for url in record.raw.get("references") or [] for p in places if (m := re.match(p, url))]
+        names = {f"{m[1]}/{m[2]}" for m in found} - {name for eco, name in record.components if eco == "wordpress"}
+        products = record.raw.get("affected") or []
+        spans, clear = ranges(products[0]) if len(products) == 1 and len(names) == 1 else ([], False)
+        for name in names:
+            component = self._component(record, "wordpress", name, "CVE record")
+            component.ranges, component.unreadable = (spans, False) if clear else ([], True)
+
     def _ubuntu(self, record: Record, data: dict) -> None:
         record.ubuntu = data
         url = f"https://ubuntu.com/security/{record.cve}"
@@ -338,6 +350,7 @@ class Collector:
                 data = self._get(record, f"https://api.osv.dev/v1/vulns/{alias}")
                 if isinstance(data, dict):
                     self._alias(record, data)
+        self._plugins(record)
         for component in record.components.values():
             component.settle()
         kev = got.get("kev")

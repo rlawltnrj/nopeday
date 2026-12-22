@@ -115,6 +115,7 @@ Measured on 2026-12-23, on one Ubuntu 24.04 machine (WSL) with about 2,100 disti
 | 24 random Ubuntu CVEs against `pro fix --dry-run` | agrees on all 22 that `pro fix` answered |
 | 10 container images against Grype, vulnerabilities with a fix | everything Grype found, except 5 in Python itself whose entries our source had withdrawn. 24 more: 19 published in the last two weeks that Grype did not have yet, and 5 in Python itself, of which at least 1 is a false alarm |
 | 11 Node.js and Python programs, started in different ways or not at all: running? open to the network? | all right as root; as an ordinary user 2 right and 9 "cannot tell", because the programs belonged to others. Before this test 3 kinds of start were missed |
+| A real WordPress 6.4.1 site with 5 old and 2 new plugins, 2 themes and a Composer project | nothing wrong after a fix: old plugins from before 2022 were first passed over in silence, now nopeday says that the public list does not reach back that far |
 | Order of 8,914 pairs of Debian versions against `dpkg` | the same |
 
 Is it better than just asking an AI? For one CVE, hardly. Claude Code answered 13 new questions about this machine with
@@ -123,12 +124,12 @@ less, and the list of affected copies was exact in 9 of 9 cases instead of 7. Th
 alarm in nopeday, which is fixed; that case is counted with the fix. What an AI does not do for you is look at
 everything at once: a whole scan needs no AI at all.
 
-Not measured: the quality of AI advice, WordPress sites, PHP, Java and Ruby programs that are running, and any second real
-machine. Please report what is wrong for you.
+Not measured: the quality of AI advice, Java and Ruby programs that are running, and any second real machine. Please report what is wrong for you.
 
 ## Limits
 
 - No Fedora, RHEL, SUSE or Arch system packages, and no Go or Rust programs yet.
+- The public list of WordPress plugin vulnerabilities begins in 2022. nopeday names the plugins that are older.
 - Alpine publishes only vulnerabilities it has fixed.
 - The lists for Python, Node.js and PHP themselves are kept by Bitnami. For Python, 75 of 81 entries we could compare
   agreed with the original CVE records.

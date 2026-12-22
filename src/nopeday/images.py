@@ -27,7 +27,7 @@ from .machine import Installed, Inventory
 from .net import Client
 from .packages import Copy
 
-FORMAT = 2
+FORMAT = 3
 MAX_FILE = 200_000_000
 MAX_TOTAL = 3_000_000_000
 LONGEST = 600
@@ -36,7 +36,8 @@ SYSTEM = {"etc/os-release", "usr/lib/os-release", "var/lib/dpkg/status", "lib/ap
 WANTED = re.compile("|".join(fnmatch.translate(p) for p in (
     "var/lib/dpkg/status.d/*", "*node_modules/*/package.json", "*.dist-info/METADATA", "*.egg-info/PKG-INFO",
     "*.egg-info", "*/composer/installed.json", "*/specifications/*.gemspec", "*.jar", "*.war",
-    *packages.HEADERS, "*wp-includes/version.php", "*wp-content/plugins/*.php", "*wp-content/themes/*/style.css",
+    *packages.HEADERS, "*wp-includes/version.php", "*wp-content/plugins/*.php", "*wp-content/plugins/*/readme.txt",
+    "*wp-content/themes/*/readme.txt", "*wp-content/themes/*/style.css",
 )))  # fmt: skip
 
 
@@ -218,7 +219,7 @@ def _contents(files: dict[str, Path], work: Path) -> dict[str, Any]:
             if machine.read_version(copy):
                 repos = sorted(fresh.repositories(copy))
                 paths = (copy.path.removeprefix(prefix) or "/", copy.root.removeprefix(prefix) or "/")
-                copies.append([copy.ecosystem, copy.name, *paths, copy.version, repos])
+                copies.append([copy.ecosystem, copy.name, *paths, copy.version, repos, copy.tested])
     release = next((files[n] for n in ("etc/os-release", "usr/lib/os-release") if n in files), None)
     apk = _text(files, "lib/apk/db/installed", "usr/lib/apk/db/installed")
     status = "\n\n".join([_text(files, "var/lib/dpkg/status"),

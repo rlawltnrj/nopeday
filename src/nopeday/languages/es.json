@@ -155,5 +155,8 @@
  "install a newer {name} from where this one came from": "instale un {name} más nuevo desde donde obtuvo este",
  "not fixed in the {series} series, only in {version}": "no corregido en la serie {series}, solo en {version}",
  "{name} {version} in {place} no longer gets security fixes, and new vulnerabilities are often not listed for it: plan the move to a newer series": "{name} {version} en {place} ya no recibe correcciones de seguridad y las vulnerabilidades nuevas a menudo no lo mencionan: planifique el paso a una serie más nueva",
- "{host} answers no more requests for now; try again in an hour": "{host} no acepta más peticiones por ahora; inténtelo de nuevo en una hora"
+ "{host} answers no more requests for now; try again in an hour": "{host} no acepta más peticiones por ahora; inténtelo de nuevo en una hora",
+ "newer than {version}": "posterior a {version}",
+ "(if there is nothing newer than {packages}, there is no fix yet: deactivate and delete it)": "(si no hay nada posterior a {packages}, aún no hay corrección: desactívelo y elimínelo)",
+ "{site}: these versions are from before 2022, and the public list of WordPress plugin vulnerabilities only begins then; update or delete them: {names}": "{site}: estas versiones son anteriores a 2022 y la lista pública de vulnerabilidades de plugins de WordPress empieza ese año; actualícelas o elimínelas: {names}"
 }

@@ -164,17 +164,24 @@ def _named(copy: Copy, p: Process) -> bool:
 
 def _target(copy: Copy, component: Component) -> str:
     """The first version outside the ranges this copy is in."""
-    fixes = []
+    fixes, last = [], ""
     for constraints in component.ranges:
         try:
             if satisfies(copy.ecosystem, copy.version or "", constraints):
                 fixes += [v for op, v in constraints if op == "<"]
+                last = next((v for op, v in constraints if op == "<="), last)
         except BadVersion:
             continue
+    if last and not fixes and copy.ecosystem == "wordpress":
+        return f">{last}"  # its records name the last bad version, and mostly there is a later one
     try:
         return lowest(copy.ecosystem, fixes) or ""
     except BadVersion:
         return ""
+
+
+def shown(target: str) -> str:
+    return t("newer than {version}", version=target[1:]) if target.startswith(">") else target
 
 
 def series(name: str, version: str) -> str:
@@ -216,7 +223,15 @@ def how_to_update(items: list[tuple[Copy, str]]) -> str:
             kinds.setdefault(n.partition("/")[0], []).append(quote(n.partition("/")[2]))
         parts = [f"wp {k} update {' '.join(v)}" if v[0] != "''" else "wp core update" for k, v in kinds.items()]
         command = " && ".join(f"{p} --path={quote(root)}" for p in parts)
-        return f"{command}   " + t("or in the WordPress dashboard under Updates") + needs
+        sure = [f"{n} {v}" for n, v in wanted.items() if not v.startswith(">")]
+        last = [f"{n} {v[1:]}" for n, v in wanted.items() if v.startswith(">")]
+        notes = [t("or in the WordPress dashboard under Updates")]
+        if sure:
+            notes.append(t("(needs {packages} or later)", packages=", ".join(sure[:4]) + (", ..." if sure[4:] else "")))
+        if last:
+            notes.append(t("(if there is nothing newer than {packages}, there is no fix yet: deactivate and delete it)",
+                           packages=", ".join(last[:4]) + (", ..." if last[4:] else "")))  # fmt: skip
+        return f"{command}   " + " ".join(notes)
     if copy.ecosystem == "npm" and root.endswith("/lib"):
         tops = {c.path.removeprefix(f"{root}/node_modules/").split("/node_modules/")[0]: (c, v) for c, v in items}
         wants = [f"{top}@{v}" if top == c.name and len(items) == 1 else f"{top}@latest" for top, (c, v) in tops.items()]

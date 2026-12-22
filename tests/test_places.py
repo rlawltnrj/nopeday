@@ -557,3 +557,45 @@ def test_only_the_environment_folder_is_kept_from_a_process(tmp_path):
     os.symlink("/srv/a", folder / "cwd")
     (found,) = machine.processes(str(tmp_path))
     assert found.venv == "/srv/a/.venv" and "hunter2" not in repr(found)
+
+
+def test_wordpress_plugins_older_than_the_public_list(tmp_path):
+    write(tmp_path / "blog/wp-includes/version.php", "$wp_version = '6.4.1';")
+    for name, tested in (("old-form", "5.6"), ("new-form", "6.8")):
+        write(tmp_path / f"blog/wp-content/plugins/{name}/{name}.php", "/*\nPlugin Name: D\nVersion: 2.1\n*/")
+        write(tmp_path / f"blog/wp-content/plugins/{name}/readme.txt", f"=== D ===\nTested up to: {tested}\n")
+    entries = [osv(CVE, "WordPress:Plugin", "new-form", [{"introduced": "0"}, {"last_affected": "2.4"}]),
+               osv(OTHER, "WordPress:Plugin", "new-form", [{"introduced": "0"}, {"fixed": "2.2"}])]  # fmt: skip
+    result, _ = scanned(tmp_path, {"WordPress": zipped(*entries)}, {"stable-check": {"6.4.1": "latest"}})
+    (gap,) = [g for g in result.gaps if "2022" in g]
+    assert "old-form 2.1" in gap and "new-form" not in gap
+    assert {h.finding.target for h in result.hits} == {">2.4", "2.2"} and all(h.finding.fix for h in result.hits)
+    assert report.target(result.hits) == ">2.4"
+
+
+def test_an_old_plugin_says_what_to_do_when_no_newer_version_exists(tmp_path, capsys):
+    write(tmp_path / "blog/wp-includes/version.php", "$wp_version = '6.4.1';")
+    write(tmp_path / "blog/wp-content/plugins/new-form/new-form.php", "/*\nPlugin Name: D\nVersion: 2.1\n*/")
+    entry = osv(CVE, "WordPress:Plugin", "new-form", [{"introduced": "0"}, {"last_affected": "2.4"}])
+    result, _ = scanned(tmp_path, {"WordPress": zipped(entry)}, {"stable-check": {"6.4.1": "latest"}})
+    report.show_scan(result, result.hits, False, 8)
+    out = " ".join(capsys.readouterr().out.split())
+    assert (
+        "2.1 -> newer than 2.4" in out
+        and "nothing newer than plugin/new-form 2.4" in out
+        and "no fixed version yet" not in out
+    )
+
+
+@pytest.mark.parametrize("versions, verdict", [
+    ([{"version": "n/a", "status": "affected"}], judge.UNKNOWN),
+    ([{"version": "0", "lessThan": "2.0", "versionType": "custom", "status": "affected"}], judge.FIXED),
+    ([{"version": "0", "lessThan": "2.2", "versionType": "custom", "status": "affected"}], judge.PRESENT),
+])  # fmt: skip
+def test_check_finds_a_plugin_through_the_links_of_an_old_record(tmp_path, versions, verdict):
+    write(tmp_path / "blog/wp-includes/version.php", "$wp_version = '6.4.1';")
+    write(tmp_path / "blog/wp-content/plugins/demo-form/demo-form.php", "/*\nPlugin Name: D\nVersion: 2.1\n*/")
+    cna = {"affected": [{"vendor": "x", "product": "Demo", "versions": versions}],
+           "references": [{"url": "https://wordpress.org/plugins/demo-form/#developers"}]}  # fmt: skip
+    record = Collector(Fake({"cveawg": {"cveMetadata": {}, "containers": {"cna": cna}}})).collect(CVE)
+    assert judge.judge(record, box(tmp_path, tracker=Tracker("now"))).verdict == verdict

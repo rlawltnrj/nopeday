@@ -155,5 +155,8 @@
  "install a newer {name} from where this one came from": "이 {name}을(를) 받은 곳에서 새 버전을 설치하세요",
  "not fixed in the {series} series, only in {version}": "{series} 계열에는 수정이 없고 {version}에서만 고쳐짐",
  "{name} {version} in {place} no longer gets security fixes, and new vulnerabilities are often not listed for it: plan the move to a newer series": "{place}의 {name} {version}은(는) 보안 지원이 끝났고, 새 취약점이 목록에 안 올라오는 경우가 많습니다. 새 버전 계열로 옮길 계획을 세우세요",
- "{host} answers no more requests for now; try again in an hour": "{host}의 시간당 요청 한도를 다 썼습니다. 한 시간 뒤에 다시 해 보세요"
+ "{host} answers no more requests for now; try again in an hour": "{host}의 시간당 요청 한도를 다 썼습니다. 한 시간 뒤에 다시 해 보세요",
+ "newer than {version}": "{version}보다 새 버전",
+ "(if there is nothing newer than {packages}, there is no fix yet: deactivate and delete it)": "({packages}보다 새 버전이 없으면 아직 고칠 방법이 없는 것이니, 비활성화하고 삭제하세요)",
+ "{site}: these versions are from before 2022, and the public list of WordPress plugin vulnerabilities only begins then; update or delete them: {names}": "{site}: 다음은 2022년 이전 버전인데, 워드프레스 플러그인 취약점 공개 목록은 2022년부터 시작합니다. 업데이트하거나 삭제하세요: {names}"
 }

@@ -152,7 +152,10 @@ def target(items: list[Hit]) -> str:
     """The version that fixes all of these, which share one package."""
     wanted = [h.finding.target for h in items if h.finding.target]
     try:
-        return max(wanted, key=cmp_to_key(COMPARE[items[0].finding.kind])) if wanted else ""
+        compare = COMPARE[items[0].finding.kind]
+        return max(
+            wanted, key=cmp_to_key(lambda a, b: compare(a.lstrip(">"), b.lstrip(">")) or (a > b) - (a < b)), default=""
+        )
     except (BadVersion, KeyError):
         return wanted[0]
 
@@ -171,7 +174,7 @@ def _project(items: list[Hit]) -> None:
             fixes.append((Copy(f.kind, f.what, f.where, f.root, f.version), wanted))
     for n, part in enumerate(parts[:4]):
         f, wanted = part[0].finding, target(part)
-        arrow = f" -> {wanted}" if wanted else ""
+        arrow = f" -> {judge.shown(wanted)}" if wanted else ""
         exploited = t("exploited in the wild") + ": " if any(h.exploited for h in part) else ""
         if len(parts) == 1:
             say(f"- {f.what} {f.version}{arrow}  [{_flags(items)}]")

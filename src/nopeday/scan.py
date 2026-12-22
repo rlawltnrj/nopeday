@@ -256,6 +256,14 @@ def _wordpress_core(client: Client, machines: list[judge.Machine], scan: Scan) -
     sites = [(m, c) for m in machines for c in m.inventory.copies.get(("wordpress", "core"), [])]
     if not sites:
         return
+    for m, core in sites:
+        old = [f"{c.name.partition('/')[2]} {c.version or '?'}" for (eco, _), copies in m.inventory.copies.items() for c in copies
+               if eco == "wordpress" and c.root == core.root and (n := re.match(r"\d+", c.tested)) and int(n[0]) < 6]  # fmt: skip
+        if old:
+            place = f"{m.image}: {core.root}" if m.image else core.root
+            scan.gaps.append(t("{site}: these versions are from before 2022, and the public list of WordPress plugin "
+                               "vulnerabilities only begins then; update or delete them: {names}",
+                               site=place, names=", ".join(old[:12]) + (", ..." if old[12:] else "")))  # fmt: skip
     try:
         known = client.get(WORDPRESS)
         if not isinstance(known, dict) or not known:

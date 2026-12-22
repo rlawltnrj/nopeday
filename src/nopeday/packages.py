@@ -23,6 +23,7 @@ class Copy:
     version: str | None = None
     # Its source repositories when they were read earlier; for a jar known by its file name, where its classes are.
     repos: set[str] | None = None
+    tested: str = ""  # the newest WordPress a plugin or theme says it was tested with, which tells its age
 
 
 def _read(path: str, limit: int = MAX_TEXT) -> str:
@@ -104,13 +105,13 @@ def wordpress(site: str) -> list[Copy]:
                 continue
             if kind == "themes":
                 files = [f for f in files if f.endswith("/style.css")]
-            found = None
+            found, tested = None, _header(_read(os.path.join(e.path, "readme.txt"), 8192), "Tested up to")
             for f in files[:60]:
                 text = _read(f, 8192)
                 if _header(text, "Plugin Name" if kind == "plugins" else "Theme Name"):
-                    found = _header(text, "Version")
+                    found, tested = _header(text, "Version"), tested or _header(text, "Tested up to")
                     break
-            out.append(Copy("wordpress", f"{kind[:-1]}/{slug}", e.path, site, found))
+            out.append(Copy("wordpress", f"{kind[:-1]}/{slug}", e.path, site, found, tested=tested or ""))
     return out
 
 
