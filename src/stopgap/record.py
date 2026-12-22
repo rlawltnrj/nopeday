@@ -1,0 +1,272 @@
+"""Collects what public sources say about one vulnerability."""
+
+from __future__ import annotations
+
+import re
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field
+from typing import Any
+
+from .net import Client, SourceError
+from .ubuntu import Tracker
+from .versions import BadVersion, Constraint, parse_range
+
+ID = re.compile(r"CVE-\d{4}-\d{4,19}|GHSA(?:-[23456789cfghjmpqrvwx]{4}){3}", re.IGNORECASE)
+ECOSYSTEMS = {"npm": "npm", "pypi": "pypi", "pip": "pypi"}
+_REPO_ADVISORY = re.compile(
+    r"https://github\.com/([A-Za-z0-9-]+/[\w.-]+)/security/advisories/(GHSA(?:-[0-9a-z]{4}){3})"
+)
+_HEADING = re.compile(r"^\s*(?:#{1,6}\s*|\*\*)\s*(?:work\s*-?\s*arounds?|mitigations?)\b.*$", re.IGNORECASE)
+
+
+@dataclass
+class Component:
+    ecosystem: str  # npm, pypi, or the source's own name when this tool cannot look for it
+    name: str
+    ranges: list[list[Constraint]] = field(default_factory=list)
+    exact: set[str] = field(default_factory=set)
+    sources: set[str] = field(default_factory=set)
+    unreadable: bool = False  # a range could not be understood
+    unreviewed: list[list[Constraint]] = field(default_factory=list)  # typed by the project, used only alone
+
+    def settle(self) -> None:
+        """A reviewed range beats the free text of the project's advisory; that one counts only on its own."""
+        if self.unreviewed and not (self.ranges or self.exact):
+            self.ranges = self.unreviewed
+
+
+@dataclass
+class Text:
+    source: str
+    url: str
+    text: str
+
+
+@dataclass
+class Record:
+    id: str
+    cve: str | None = None
+    title: str = ""
+    severity: str = ""
+    published: str = ""
+    exploited_since: str | None = None
+    components: dict[tuple[str, str], Component] = field(default_factory=dict)
+    ubuntu: dict[str, Any] | None = None
+    kernel: list[dict] = field(default_factory=list)
+    kernel_official: bool = False
+    products: list[str] = field(default_factory=list)
+    texts: list[Text] = field(default_factory=list)
+    stopgaps: list[Text] = field(default_factory=list)
+    errors: list[str] = field(default_factory=list)
+    rejected: bool = False
+
+    @property
+    def found(self) -> bool:
+        return bool(self.texts or self.components or self.ubuntu)
+
+
+def norm(ecosystem: str, name: str) -> str:
+    return re.sub(r"[-_.]+", "-", name).lower() if ecosystem == "pypi" else name
+
+
+def _list(value: Any) -> list[Any]:
+    return [v for v in value if isinstance(v, dict)] if isinstance(value, list) else []
+
+
+def workaround_section(markdown: str) -> str | None:
+    """The text under a "Workarounds" or "Mitigation" heading, unless it only says there is none."""
+    lines = markdown.replace("\r\n", "\n").split("\n")
+    for i, line in enumerate(lines):
+        if not _HEADING.match(line):
+            continue
+        body: list[str] = []
+        fenced = False
+        for after in lines[i + 1 :]:
+            if after.lstrip().startswith("```"):
+                fenced = not fenced
+            if not fenced and re.match(r"\s*#{1,6}\s|\s*\*\*[^*]+\*\*:?\s*$", after):
+                break
+            body.append(after)
+        text = "\n".join(body).strip()
+        none = re.match(r"(?:there (?:is|are) )?(?:no|none|n/?a|not available)\b", text, re.IGNORECASE)
+        if text and not (none and len(text) < 200):
+            return text[:4000]
+    return None
+
+
+class Collector:
+    def __init__(self, client: Client, tracker: Tracker | None = None) -> None:
+        self.client = client
+        self.tracker = tracker
+
+    def _get(self, record: Record, url: str) -> Any | None:
+        try:
+            return self.client.get(url)
+        except SourceError as exc:
+            record.errors.append(str(exc))
+            return None
+
+    def _component(self, record: Record, ecosystem: str, name: str, source: str) -> Component:
+        eco = ECOSYSTEMS.get(ecosystem.lower(), ecosystem)
+        key = (eco, norm(eco, name))
+        comp = record.components.setdefault(key, Component(*key))
+        comp.sources.add(source)
+        return comp
+
+    def _github(self, record: Record, advisory: dict, source: str) -> None:
+        if advisory.get("withdrawn_at") or advisory.get("state") in ("closed", "draft", "triage"):
+            return
+        url = str(advisory.get("html_url") or "")
+        text = str(advisory.get("description") or "")
+        record.title = record.title or str(advisory.get("summary") or "")
+        record.severity = record.severity or str(advisory.get("severity") or "")
+        record.texts.append(Text(source, url, text))
+        if section := workaround_section(text):
+            record.stopgaps.append(Text(source, url, section))
+        for v in _list(advisory.get("vulnerabilities")):
+            package = v.get("package") if isinstance(v.get("package"), dict) else {}
+            if not package.get("name"):
+                continue
+            comp = self._component(record, str(package.get("ecosystem") or "other"), str(package["name"]), source)
+            text = str(v.get("vulnerable_version_range") or "")
+            reviewed = source != "project advisory"
+            try:
+                constraints = parse_range(text)
+                patched = str(v.get("patched_versions") or "").strip().removeprefix(">=").strip()
+                if not any(op in ("<", "<=", "=") for op, _ in constraints) and re.fullmatch(r"v?\d[\w.+-]*", patched):
+                    constraints.append(("<", patched))  # projects often give the end only in the other field
+                (comp.ranges if reviewed else comp.unreviewed).append(constraints)
+            except BadVersion:
+                comp.unreadable |= reviewed
+
+    def _osv(self, record: Record, data: dict) -> None:
+        if data.get("withdrawn"):
+            return
+        ident = str(data.get("id") or "OSV")
+        for affected in _list(data.get("affected")):
+            package = affected.get("package") if isinstance(affected.get("package"), dict) else {}
+            eco, name = str(package.get("ecosystem") or ""), str(package.get("name") or "")
+            if not name or ":" in eco or eco in ("Debian", "Ubuntu", "GIT"):
+                continue  # distributions are read from their own tracker
+            comp = self._component(record, eco, name, ident)
+            for r in _list(affected.get("ranges")):
+                if r.get("type") not in ("SEMVER", "ECOSYSTEM"):
+                    continue
+                current: list[Constraint] | None = None
+                for event in _list(r.get("events")):
+                    if "introduced" in event:
+                        if current is not None:
+                            comp.ranges.append(current)
+                        start = str(event["introduced"])
+                        current = [] if start == "0" else [(">=", start)]
+                    elif current is not None and ("fixed" in event or "last_affected" in event):
+                        op, key = ("<", "fixed") if "fixed" in event else ("<=", "last_affected")
+                        comp.ranges.append([*current, (op, str(event[key]))])
+                        current = None
+                if current is not None:
+                    comp.ranges.append(current)
+            if isinstance(affected.get("versions"), list):
+                comp.exact |= {str(v) for v in affected["versions"]}
+
+    def _cve(self, record: Record, data: dict) -> None:
+        meta = data.get("cveMetadata") if isinstance(data.get("cveMetadata"), dict) else {}
+        if meta.get("state") == "REJECTED":
+            record.rejected = True
+            return
+        containers = data.get("containers") if isinstance(data.get("containers"), dict) else {}
+        cna = containers.get("cna") if isinstance(containers.get("cna"), dict) else {}
+        url = f"https://www.cve.org/CVERecord?id={record.cve}"
+        record.published = str(meta.get("datePublished") or "")[:10]
+        record.title = str(cna.get("title") or "") or record.title
+        english = [str(d.get("value") or "") for d in _list(cna.get("descriptions"))
+                   if str(d.get("lang") or "").startswith("en")]  # fmt: skip
+        record.texts.append(Text("CVE record", url, "\n".join(english)))
+        for w in _list(cna.get("workarounds")):
+            if str(w.get("lang") or "en").startswith("en") and w.get("value"):
+                record.stopgaps.append(Text("CVE record", url, str(w["value"])[:4000]))
+        for product in _list(cna.get("affected")):
+            vendor, name = str(product.get("vendor") or ""), str(product.get("product") or "")
+            label = name if vendor.lower() in ("", "n/a", name.lower()) else f"{vendor} {name}"
+            if label and label not in record.products:
+                record.products.append(label)
+            if vendor.lower() in ("linux", "kernel.org") and name.lower() in (
+                "linux",
+                "kernel",
+                "linux kernel",
+            ):
+                record.kernel.append(product)
+                record.kernel_official = meta.get("assignerShortName") == "Linux"
+        for ref in _list(cna.get("references")):
+            if m := _REPO_ADVISORY.match(str(ref.get("url") or "")):
+                # The project's own advisory is often public weeks before the global database has it.
+                found = self._get(record, f"https://api.github.com/repos/{m[1]}/security-advisories/{m[2]}")
+                if isinstance(found, dict):
+                    self._github(record, found, "project advisory")
+
+    def _ubuntu(self, record: Record, data: dict) -> None:
+        record.ubuntu = data
+        url = f"https://ubuntu.com/security/{record.cve}"
+        notes = [str(n.get("note") or "") for n in _list(data.get("notes"))]
+        parts = [str(data.get("ubuntu_description") or ""), str(data.get("description") or ""), *notes]
+        record.texts.append(Text("Ubuntu", url, "\n\n".join(p.strip() for p in parts if p.strip())))
+        if mitigation := str(data.get("mitigation") or "").strip():
+            record.stopgaps.append(Text("Ubuntu", url, mitigation[:4000]))
+
+    def collect(self, ident: str) -> Record:
+        if not ID.fullmatch(ident):
+            raise ValueError(f"{ident!r} is not a CVE or GHSA ID")
+        ident = ident.upper() if ident.upper().startswith("CVE") else "GHSA" + ident[4:].lower()
+        record = Record(ident, cve=ident if ident.startswith("CVE") else None)
+        if not record.cve:
+            data = self._get(record, f"https://api.github.com/advisories/{ident}")
+            if isinstance(data, dict):
+                record.cve = str(data["cve_id"]) if ID.fullmatch(str(data.get("cve_id"))) else None
+                self._github(record, data, "GitHub advisory")
+        cve = record.cve
+        urls = {"osv": f"https://api.osv.dev/v1/vulns/{cve or ident}",
+                "kev": "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json"}  # fmt: skip
+        if cve:
+            urls |= {"cve": f"https://cveawg.mitre.org/api/cve/{cve}",
+                     "ubuntu": f"https://ubuntu.com/security/cves/{cve}.json"}  # fmt: skip
+            if record.id == cve:
+                urls["github"] = f"https://api.github.com/advisories?cve_id={cve}"
+        got: dict[str, Any] = {}
+        if cve and self.tracker and self.tracker.knows(cve):
+            # Ubuntu's daily file has it all; its web pages often take a minute to answer.
+            del urls["ubuntu"]
+            info = self.tracker.cves[cve]
+            got["ubuntu"] = {k: info.get(k) for k in ("description", "mitigation")}
+            got["ubuntu"]["notes"] = [{"note": n} for n in info.get("notes") or [] if isinstance(n, str)]
+
+        def load(name: str) -> None:
+            try:
+                got[name] = self.client.get(urls[name], timeout=10 if name == "ubuntu" else None)
+            except SourceError as exc:
+                record.errors.append(str(exc))
+
+        with ThreadPoolExecutor(len(urls)) as pool:
+            list(pool.map(load, urls))
+        for name, handler in (("cve", self._cve), ("ubuntu", self._ubuntu), ("osv", self._osv)):
+            if isinstance(got.get(name), dict):
+                try:
+                    handler(record, got[name])
+                except (KeyError, TypeError, ValueError, AttributeError) as exc:
+                    record.errors.append(f"unexpected data from {name} ({type(exc).__name__})")
+        for advisory in _list(got.get("github")):
+            self._github(record, advisory, "GitHub advisory")
+        aliases = (got.get("osv") or {}).get("aliases") if isinstance(got.get("osv"), dict) else None
+        for alias in aliases if isinstance(aliases, list) else []:
+            if re.fullmatch(r"(?:GHSA|PYSEC)-[\w-]{4,40}", str(alias)):
+                data = self._get(record, f"https://api.osv.dev/v1/vulns/{alias}")
+                if isinstance(data, dict):
+                    self._osv(record, data)
+        for component in record.components.values():
+            component.settle()
+        kev = got.get("kev")
+        for item in _list(kev.get("vulnerabilities")) if isinstance(kev, dict) else []:
+            if cve and item.get("cveID") == cve:
+                record.exploited_since = str(item.get("dateAdded") or "")[:10]
+        seen: set[str] = set()
+        record.stopgaps = [s for s in record.stopgaps
+                           if not (" ".join(s.text.split()) in seen or seen.add(" ".join(s.text.split())))]  # fmt: skip
+        return record

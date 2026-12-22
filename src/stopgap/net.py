@@ -1,0 +1,101 @@
+"""
+The only code that talks to the network. A request carries a vulnerability ID, a date, or the name of a
+public file. It never says what is installed here.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import http.client
+import json
+import os
+import threading
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlsplit
+
+HOSTS = frozenset(
+    {
+        "cveawg.mitre.org",
+        "api.osv.dev",
+        "api.github.com",
+        "ubuntu.com",
+        "www.cisa.gov",
+        "security-metadata.canonical.com",
+    }  # fmt: skip
+)
+MAX_BYTES = 60_000_000
+TTL = 3600
+
+
+class SourceError(Exception):
+    """A source gave no usable answer. This is never the same as "nothing found"."""
+
+
+def _allowed(url: str) -> bool:
+    parts = urlsplit(url)
+    return parts.scheme == "https" and parts.hostname in HOSTS and parts.port in (None, 443)
+
+
+class _SameHosts(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # type: ignore[no-untyped-def]
+        if not _allowed(newurl) or urlsplit(newurl).hostname != urlsplit(req.full_url).hostname:
+            raise SourceError(f"{req.full_url} redirected somewhere unexpected")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+class Client:
+    def __init__(self, cache: Path | None = None, token: str | None = None, timeout: float = 20) -> None:
+        base = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
+        self.cache = cache or base / "stopgap"
+        self.token = token
+        self.timeout = timeout
+        self.log: list[str] = []
+        self._opener = urllib.request.build_opener(_SameHosts)
+
+    def fetch(self, url: str, ttl: float = TTL, timeout: float | None = None) -> bytes | None:
+        """The body, or None when the source says there is no such record (404)."""
+        if not _allowed(url):
+            raise SourceError(f"refusing to contact {url}")
+        entry = self.cache / hashlib.sha256(url.encode()).hexdigest()
+        try:
+            if 0 <= time.time() - entry.stat().st_mtime < ttl:
+                return entry.read_bytes()
+        except OSError:
+            pass
+        self.log.append(url)
+        host = urlsplit(url).hostname
+        headers = {"User-Agent": "stopgap-cve"}
+        if self.token and host == "api.github.com":
+            headers["Authorization"] = f"Bearer {self.token}"
+        try:
+            request = urllib.request.Request(url, headers=headers)  # noqa: S310 (scheme checked above)
+            with self._opener.open(request, timeout=timeout or self.timeout) as response:
+                raw = response.read(MAX_BYTES + 1)
+        except urllib.error.HTTPError as exc:
+            if exc.code == 404:
+                return None  # not cached: a new CVE can appear any minute
+            raise SourceError(f"{host} answered HTTP {exc.code}") from exc
+        except (OSError, ValueError, http.client.HTTPException) as exc:
+            raise SourceError(f"{host}: {type(exc).__name__}") from exc
+        if len(raw) > MAX_BYTES:
+            raise SourceError(f"{host} sent too much data")
+        try:
+            self.cache.mkdir(parents=True, exist_ok=True, mode=0o700)
+            part = entry.with_suffix(f".{os.getpid()}.{threading.get_ident()}.part")
+            part.write_bytes(raw)
+            part.replace(entry)
+        except OSError:
+            pass
+        return raw
+
+    def get(self, url: str, ttl: float = TTL, timeout: float | None = None) -> Any | None:
+        """The parsed JSON, or None for 404."""
+        raw = self.fetch(url, ttl, timeout)
+        try:
+            return None if raw is None else json.loads(raw)
+        except ValueError as exc:
+            raise SourceError(f"{urlsplit(url).hostname} sent something that is not JSON") from exc
