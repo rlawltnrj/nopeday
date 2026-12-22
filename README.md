@@ -12,7 +12,7 @@ The name: a 0-day should be a nope-day.
 
 A test server with WordPress 6.4.1 and a few old plugins (a real run; long lines are cut):
 
-![nopeday scan lists 5 urgent places, first the WordPress site with 72 known vulnerabilities and the command that updates it](https://raw.githubusercontent.com/rlawltnrj/nopeday/main/docs/demo.svg)
+![nopeday lists what to do first: the WordPress site with 72 known vulnerabilities and the command that updates it, then the system packages](https://raw.githubusercontent.com/rlawltnrj/nopeday/main/docs/demo.svg)
 
 ## Install
 
@@ -21,16 +21,35 @@ inside WSL and sees only the Linux side.
 
 ```console
 $ uv tool install git+https://github.com/rlawltnrj/nopeday     # or: pipx install git+https://...
-$ nopeday scan                     # everything known that concerns this machine
+$ nopeday                          # look at this computer and show what to do first
 $ nopeday check CVE-2026-140097    # one vulnerability in detail, with published workarounds
 ```
 
 The first scan downloads up to 350 MB of public lists. Later ones take well under a minute.
 
-nopeday only reads. It never changes, attacks or tests anything. It shows commands; you run them.
+Looking changes nothing, and nothing is attacked or tested. The only command that changes something is `nopeday fix`, see
+below.
 
 It works without root and then says which folders and programs of other users it could not look into. On a server, let it
 see everything: `sudo "$(command -v nopeday)" scan`.
+
+## What you can type
+
+| Command | What it does |
+|---|---|
+| `nopeday` | the first screen: up to five things to do first, and how much more there is |
+| `nopeday scan --all` | every detail |
+| `nopeday scan --new` | only what was not there last time |
+| `nopeday scan --html report.html` | a report for the browser, to print or to hand to the owner of the server. It lists what is installed, so choose who gets it |
+| `nopeday check CVE-...` | one vulnerability; `nopeday CVE-...` is enough |
+| `nopeday fix` | runs updates one after the other, each only after your yes, and looks again afterwards |
+| `nopeday ignore CVE-...` or `nopeday ignore /folder` | leaves it out from now on. Every scan still says how much that hides, and an ID that is used in attacks later comes back |
+| `nopeday schedule` | shows how to scan every day; `--install` sets it up, and `nopeday last` shows the result |
+
+`nopeday fix` runs only updates of `apt`, `apk`, `nvm`, `uv`, `pipx` and `conda` (there also `pip`), and of npm itself.
+It needs a terminal, so no script and no AI can say yes by accident, and without an answer nothing happens. What could
+break a website or a project of yours (WordPress, Composer, npm and `pip` in a project, containers) is shown for you to
+do, because somebody has to see whether everything still works. An update can always go wrong: have a backup.
 
 ## What it looks at
 
@@ -117,6 +136,7 @@ Measured on 2026-12-23, on one Ubuntu 24.04 machine (WSL) with about 2,100 disti
 | 10 container images against Grype, vulnerabilities with a fix | everything Grype found, except 5 in Python itself whose entries our source had withdrawn. 70 more: 61 published in the last two weeks that Grype did not have yet (30 of them the same 15 of PHP in two images), 4 that only Ubuntu Pro has fixed, and 5 in Python itself, of which at least 1 is a false alarm |
 | 11 Node.js and Python programs, started in different ways or not at all: running? open to the network? | all right as root; as an ordinary user 2 right and 9 "cannot tell", because the programs belonged to others. Before this test 3 kinds of start were missed |
 | A real WordPress 6.4.1 site with 5 old and 2 new plugins, 2 themes and a Composer project | nothing wrong after a fix: old plugins from before 2022 were first passed over in silence, now nopeday says that the public list does not reach back that far |
+| `nopeday fix` in two containers with old versions, a yes to everything, then another look | system packages, a uv tool, and a conda environment with Python, Node.js and pip packages: nothing known left. For nvm and uv the new version is installed and the old one stays, as nopeday says. The first tries found several mistakes, among them names that conda refuses, which 0.1.0 still showed |
 | Order of 8,914 pairs of Debian versions against `dpkg` | the same |
 
 Is it better than just asking an AI? For one CVE, hardly. Claude Code answered 13 new questions about this machine with

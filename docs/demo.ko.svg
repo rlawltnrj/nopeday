@@ -1,30 +1,31 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 989 556" width="989" height="556" role="img" aria-label="Output of nopeday scan">
-<rect width="989" height="556" rx="10" fill="#11151c"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 989 594" width="989" height="594" role="img" aria-label="Output of nopeday">
+<rect width="989" height="594" rx="10" fill="#11151c"/>
 <g fill="#3a4250"><circle cx="22" cy="20" r="6"/><circle cx="42" cy="20" r="6"/><circle cx="62" cy="20" r="6"/></g>
 <g font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,'DejaVu Sans Mono','Noto Sans Mono CJK KR',monospace" font-size="13.4" fill="#d5dbe5">
-<text x="20" y="54" font-weight="700">$ nopeday scan</text>
-<text x="20" y="73">이 컴퓨터와 관련된 알려진 취약점 166개, 긴급한 곳 5군데</text>
-<text x="20" y="111">긴급: 지금 쓰고 있고, 실제 악용 중이거나 심각한데 네트워크에 열려 있음 (5)</text>
-<text x="20" y="130">- /var/www/html (wordpress)  [치명적, 같은 프로젝트가 실행 중, 네트워크에 열려 있음]</text>
-<text x="52.2" y="149">패키지 6개에 알려진 취약점 72개</text>
-<text x="68.3" y="168">plugin/elementor 3.6.0 -&gt; 4.4.1  CVE-2023-48777, CVE-2022-1329 외 33개</text>
-<text x="68.3" y="187">plugin/all-in-one-seo-pack 4.1.5.2 -&gt; 5.0.5보다 새 버전  CVE-2025-67950, CVE-2022-38093 외 13개</text>
-<text x="68.3" y="206">plugin/woocommerce 8.1.0 -&gt; 11.1.0  CVE-2026-48888, CVE-2026-57777 외 8개</text>
-<text x="68.3" y="225">core 6.4.1 -&gt; 7.2  WordPress, CVE-2024-31111 외 3개</text>
-<text x="68.3" y="244">... 외 2개</text>
-<text x="52.2" y="263">해결: wp plugin update elementor all-in-one-seo-pack woocommerce contact-form-7 --path=/var/www/html &amp;&amp; wp core u…</text>
-<text x="68.3" y="282">또는 워드프레스 관리자 화면의 업데이트에서</text>
-<text x="68.3" y="301">(plugin/elementor 4.4.1, plugin/woocommerce 11.1.0, core 7.2, theme/astra 4.14.4 이상 필요)</text>
-<text x="68.3" y="320">(plugin/all-in-one-seo-pack 5.0.5, plugin/contact-form-7 6.0.5보다 새 버전이 없으면 아직 고칠 방법이 없는 것이…</text>
-<text x="20" y="339">- guzzlehttp/guzzle 7.4.4 -&gt; 7.15.2  [높음, 같은 프로젝트가 실행 중, 네트워크에 열려 있음]</text>
-<text x="52.2" y="358">CVE-2022-31090, CVE-2022-31091, CVE-2026-69246, CVE-2026-67339 외 7개: CURLOPT_HTTPAUTH option not cleared on cha…</text>
-<text x="52.2" y="377">/var/www/html/shop/vendor/guzzlehttp/guzzle</text>
-<text x="52.2" y="396">해결: cd /var/www/html/shop &amp;&amp; composer update guzzlehttp/guzzle --with-dependencies</text>
-<text x="68.3" y="415">(guzzlehttp/guzzle 7.15.2 이상 필요)</text>
-<text x="20" y="434">- glibc 2.41-12+deb13u5 -&gt; 2.41-12+deb13u6  [높음, 실행 중, 네트워크에 열려 있음]</text>
-<text x="52.2" y="453">CVE-2026-146837, CVE-2026-146838, CVE-2026-136270: The catopen function in the GNU C Library version 2.0 and late…</text>
-<text x="52.2" y="472">시스템 패키지 (libc-bin libc-dev-bin libc6 libc6-dev)</text>
-<text x="52.2" y="491">해결: sudo apt update &amp;&amp; sudo apt install --only-upgrade libc-bin libc-dev-bin libc6:amd64 libc6-dev:amd64</text>
-<text x="52.2" y="510">아직 고친 버전이 없음: CVE-2026-146837, CVE-2026-146838</text>
-<text x="20" y="529">…</text>
+<text x="20" y="54" font-weight="700">$ nopeday</text>
+<text x="20" y="73">이 컴퓨터와 관련된 알려진 취약점 167개, 긴급한 곳 4군데</text>
+<text x="20" y="111">먼저 할 일</text>
+<text x="20" y="130">1. /var/www/html (wordpress)  [치명적, 같은 프로젝트가 실행 중, 네트워크에 열려 있음]</text>
+<text x="44.15" y="149">패키지 6개에 알려진 취약점 72개: plugin/elementor, plugin/all-in-one-seo-pack, plugin/woocommerce, core 외 2개</text>
+<text x="44.15" y="168">해결: wp plugin update elementor all-in-one-seo-pack woocommerce contact-form-7 --path=/var/www/html &amp;&amp; wp core up…</text>
+<text x="60.25" y="187">또는 워드프레스 관리자 화면의 업데이트에서</text>
+<text x="60.25" y="206">(plugin/all-in-one-seo-pack 5.0.5, plugin/contact-form-7 6.0.5보다 새 버전이 없으면 아직 고칠 방법이 없는 것이니…</text>
+<text x="60.25" y="225">(폴더 주인인 www-data 사용자로 실행하세요)</text>
+<text x="20" y="244">2. 시스템 패키지  [높음, 실행 중, 네트워크에 열려 있음]</text>
+<text x="44.15" y="263">패키지 5개에 알려진 취약점 38개</text>
+<text x="44.15" y="282">그중 긴급한 것: glibc</text>
+<text x="44.15" y="301">해결: sudo apt update &amp;&amp; sudo apt upgrade</text>
+<text x="20" y="320">3. guzzlehttp/guzzle 7.4.4 -&gt; 7.15.2  [높음, 같은 프로젝트가 실행 중, 네트워크에 열려 있음]</text>
+<text x="44.15" y="339">CVE-2022-31090, CVE-2022-31091, CVE-2026-69246 외 8개: CURLOPT_HTTPAUTH option not cleared on change of origin</text>
+<text x="44.15" y="358">/var/www/html/shop/vendor/guzzlehttp/guzzle</text>
+<text x="44.15" y="377">해결: cd /var/www/html/shop &amp;&amp; composer update guzzlehttp/guzzle --with-dependencies</text>
+<text x="20" y="396">4. 패치가 아직 없는 시스템 패키지  [높음, 실행 중, 네트워크에 열려 있음]</text>
+<text x="44.15" y="415">패키지 3개에 알려진 취약점 7개</text>
+<text x="44.15" y="434">그중 긴급한 것: glibc, krb5, sqlite3</text>
+<text x="44.15" y="453">아직 패치가 없습니다. 임시 대응을 확인하세요: nopeday check CVE-2026-146837</text>
+<text x="60.25" y="472">nopeday check CVE-2026-137717</text>
+<text x="60.25" y="491">nopeday check CVE-2026-154739</text>
+<text x="20" y="529">* WSL 커널 6.18.58.1이(가) 최신판 6.18.68.2보다 오래됐습니다. Windows에서 wsl --update, 그다음 wsl --shutdown 을 실행…</text>
+<text x="20" y="548">* 자동 보안 업데이트가 꺼져 있습니다. 켜는 명령: sudo apt install unattended-upgrades &amp;&amp; sudo dpkg-reconfigure -plow …</text>
+<text x="20" y="567">…</text>
 </g></svg>

@@ -167,12 +167,13 @@ def _wordpress(root: str, wanted: dict[str, str]) -> Update:
     sure = [f"{n} {v}" for n, v in wanted.items() if not v.startswith(">")]
     last = [f"{n} {v[1:]}" for n, v in wanted.items() if v.startswith(">")]
     notes = [t("or in the WordPress dashboard under Updates")]
-    if sure:
-        notes.append(t("(needs {packages} or later)", packages=", ".join(sure[:4]) + (", ..." if sure[4:] else "")))
+    needs = (
+        t("(needs {packages} or later)", packages=", ".join(sure[:4]) + (", ..." if sure[4:] else "")) if sure else ""
+    )
     if last:
         notes.append(t("(if there is nothing newer than {packages}, there is no fix yet: deactivate and delete it)",
                        packages=", ".join(last[:4]) + (", ..." if last[4:] else "")))  # fmt: skip
-    return Update(tuple(commands), tuple(notes))
+    return Update(tuple(commands), tuple(notes), needs=needs)
 
 
 # --- Python --------------------------------------------------------------------------------------------

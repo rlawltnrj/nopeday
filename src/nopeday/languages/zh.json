@@ -223,7 +223,6 @@
  "a CVE or GHSA ID": "CVE 或 GHSA 编号",
  "a CVE or GHSA ID, or a folder; without it, the list is shown": "CVE 或 GHSA 编号，或者文件夹；不填则显示列表",
  "a fix is waiting": "已有更新",
- "a fix is waiting for {count} more places": "另有 {count} 处已有更新",
  "a note for yourself": "给自己的备注",
  "a report for the browser, to print or to pass on": "供浏览器查看的报告，可打印或转交",
  "also keep the report for nopeday last": "同时保存报告，供 nopeday last 查看",
@@ -278,7 +277,6 @@
  "your list of what to leave out could not be read, so everything is shown: {error}": "无法读取您的排除列表，因此全部显示：{error}",
  "{count} known vulnerabilities": "{count} 个已知漏洞",
  "{count} known vulnerabilities concern this computer. What follows is sorted by what matters most.": "有 {count} 个已知漏洞与这台电脑有关。以下按重要程度排列。",
- "{count} more places are urgent": "另有 {count} 处紧急",
  "{count} more updates": "另外 {count} 项更新",
  "{file} cannot be written: there is no such folder, or it is a folder itself": "无法写入 {file}：没有这个文件夹，或者它本身就是文件夹",
  "{file} could not be read: {error}": "无法读取 {file}：{error}",
@@ -286,5 +284,8 @@
  "{what} is left out from now on. Every scan still says how many vulnerabilities that hides.": "从现在起排除 {what}。每次扫描仍会说明因此隐藏了多少个漏洞。",
  "{what} is shown again.": "{what} 会重新显示。",
  "{what} was not left out.": "{what} 原本就没有被排除。",
- "the new version is installed": "新版本已安装"
+ "the new version is installed": "新版本已安装",
+ "system packages without a fix": "尚无修复的系统软件包",
+ "more urgent places: {count}": "其他紧急位置：{count}",
+ "more places with a waiting fix: {count}": "其他已有更新的位置：{count}"
 }

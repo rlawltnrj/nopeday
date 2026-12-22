@@ -1,7 +1,7 @@
 {
   "name": "nopeday",
   "displayName": "Nopeday",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Am I affected? Checks this computer against known vulnerabilities, explains the result in plain words, and works out what to do until the patch is in.",
   "author": { "name": "rlawltnrj", "url": "https://github.com/rlawltnrj" },
   "homepage": "https://github.com/rlawltnrj/nopeday",

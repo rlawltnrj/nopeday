@@ -223,7 +223,6 @@
  "a CVE or GHSA ID": "un identifiant CVE ou GHSA",
  "a CVE or GHSA ID, or a folder; without it, the list is shown": "un identifiant CVE ou GHSA, ou un dossier ; sans lui, la liste est affichée",
  "a fix is waiting": "un correctif attend",
- "a fix is waiting for {count} more places": "un correctif attend à {count} autres endroits",
  "a note for yourself": "une note pour vous-même",
  "a report for the browser, to print or to pass on": "un rapport pour le navigateur, à imprimer ou à transmettre",
  "also keep the report for nopeday last": "conserver aussi le rapport pour nopeday last",
@@ -278,7 +277,6 @@
  "your list of what to leave out could not be read, so everything is shown: {error}": "votre liste de choses à laisser de côté n'a pas pu être lue, tout est donc affiché : {error}",
  "{count} known vulnerabilities": "{count} vulnérabilités connues",
  "{count} known vulnerabilities concern this computer. What follows is sorted by what matters most.": "{count} vulnérabilités connues concernent cet ordinateur. La suite est triée par importance.",
- "{count} more places are urgent": "{count} autres endroits sont urgents",
  "{count} more updates": "{count} autres mises à jour",
  "{file} cannot be written: there is no such folder, or it is a folder itself": "impossible d'écrire {file} : ce dossier n'existe pas, ou c'est un dossier",
  "{file} could not be read: {error}": "impossible de lire {file} : {error}",
@@ -286,5 +284,8 @@
  "{what} is left out from now on. Every scan still says how many vulnerabilities that hides.": "{what} est désormais laissé de côté. Chaque analyse dit toujours combien de vulnérabilités cela cache.",
  "{what} is shown again.": "{what} est de nouveau affiché.",
  "{what} was not left out.": "{what} n'était pas laissé de côté.",
- "the new version is installed": "la nouvelle version est installée"
+ "the new version is installed": "la nouvelle version est installée",
+ "system packages without a fix": "paquets du système sans correctif",
+ "more urgent places: {count}": "autres endroits urgents : {count}",
+ "more places with a waiting fix: {count}": "autres endroits où un correctif attend : {count}"
 }

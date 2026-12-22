@@ -16,12 +16,16 @@ Python 3.11 以降の Linux で動きます ([uv](https://docs.astral.sh/uv/) �
 
 ```console
 $ uv tool install git+https://github.com/rlawltnrj/nopeday
-$ nopeday scan                     # このコンピューターに関係する既知の脆弱性すべて
+$ nopeday                          # このコンピューターを点検し、最初にすることを表示
 $ nopeday check CVE-2026-140097    # 1件を詳しく、公開済みの回避策つきで
 ```
 
-初回は公開リストを最大 350 MB ダウンロードします。2回目以降は1分もかかりません。nopeday は読むだけで、何も変更せず、攻撃や
-テストもしません。コマンドは表示するだけで、実行するのはあなたです。
+初回は公開リストを最大 350 MB ダウンロードします。2回目以降は1分もかかりません。点検は読むだけで、何も変更せず、攻撃や
+テストもしません。何かを変更するのは `nopeday fix` だけです。apt・nvm・conda などの更新を一つずつたずね、「はい」と答えたものだけを
+端末で実行します。サイトやプロジェクトを壊しうるもの (WordPress、Composer、コンテナーなど) はコマンドを表示するだけです。
+
+そのほかに `nopeday scan --all` (すべての詳細)、`nopeday scan --html report.html` (ブラウザー用レポート)、`nopeday ignore CVE-...`
+(除外。隠した件数は常に表示) があります。
 
 root 権限がなくても動き、調べられなかったフォルダーや他のユーザーのプログラムは知らせます。サーバーでは
 `sudo "$(command -v nopeday)" scan` ですべてを調べられます。

@@ -16,12 +16,17 @@ Linux con Python 3.11 o posterior ([uv](https://docs.astral.sh/uv/) trae uno ade
 
 ```console
 $ uv tool install git+https://github.com/rlawltnrj/nopeday
-$ nopeday scan                     # todo lo conocido que afecta a este equipo
+$ nopeday                          # revisa este equipo y muestra qué hacer primero
 $ nopeday check CVE-2026-140097    # una vulnerabilidad en detalle, con las medidas temporales publicadas
 ```
 
-El primer análisis descarga hasta 350 MB de listas públicas; los siguientes tardan menos de un minuto. nopeday solo lee:
-no cambia, ataca ni prueba nada. Muestra las órdenes; usted las ejecuta.
+El primer análisis descarga hasta 350 MB de listas públicas; los siguientes tardan menos de un minuto. Revisar solo
+lee: no cambia, ataca ni prueba nada. Lo único que cambia algo es `nopeday fix`: pregunta por cada actualización de apt,
+nvm, conda, etc. y ejecuta en el terminal solo aquellas a las que usted dice que sí. Lo que podría estropear un sitio o un
+proyecto (WordPress, Composer, contenedores) solo se muestra.
+
+Además: `nopeday scan --all` (todos los detalles), `nopeday scan --html report.html` (un informe para el navegador) y
+`nopeday ignore CVE-...` (omitir; siempre se dice cuánto oculta).
 
 Funciona sin root y entonces indica qué carpetas y programas de otros usuarios no pudo examinar. En un servidor, para
 verlo todo: `sudo "$(command -v nopeday)" scan`.

@@ -1,7 +1,21 @@
 # Changelog
 
-## Unreleased
+## 0.2.0 (2026-12-23)
 
+Easier to use.
+
+- `nopeday` alone looks at the computer and shows up to five things to do first; `nopeday scan --all` shows every detail,
+  as `nopeday scan` did before.
+- `nopeday fix` runs updates of apt, apk, nvm, uv, pipx and conda one after the other, each only after a yes at a terminal,
+  and looks again afterwards.
+- `nopeday ignore` leaves a CVE or a folder out. Every scan says how much that hides.
+- `nopeday scan --html report.html` writes a report for the browser.
+- Help and error messages in all eight languages, a hint after a typing mistake, and `nopeday CVE-...` without `check`.
+- Shows what it is doing while you wait.
+- Fixed: commands for conda used names that conda does not know, and tried to update what pip had installed.
+- Fixed: a conda environment with both Python and Node.js only got the command for one of them.
+- Fixed: downloads in the store of newer versions of mamba were taken for installed packages.
+- `scan --json`: new `todo` and `left_out_by_user`.
 - `scan` finds npm packages with capitals in their name when a CVE record writes the address in lower case.
 
 ## 0.1.0 (2026-12-23)

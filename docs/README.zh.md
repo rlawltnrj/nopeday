@@ -15,12 +15,16 @@
 
 ```console
 $ uv tool install git+https://github.com/rlawltnrj/nopeday
-$ nopeday scan                     # 与本机有关的所有已知漏洞
+$ nopeday                          # 检查这台电脑，并显示首先要做的事
 $ nopeday check CVE-2026-140097    # 详细查看一个漏洞，包括已公布的临时办法
 ```
 
-首次扫描最多下载 350 MB 的公开清单，之后每次不到一分钟。nopeday 只读取，不更改、不攻击、不测试任何东西。
-它只显示命令，由您自己执行。
+首次扫描最多下载 350 MB 的公开清单，之后每次不到一分钟。检查只读取，不更改、不攻击、不测试任何东西。
+只有 `nopeday fix` 会做出更改：它在终端中逐个询问 apt、nvm、conda 等的更新，只运行您回答“是”的那些。可能影响网站或项目的更新
+（WordPress、Composer、容器等）只显示命令。
+
+此外还有 `nopeday scan --all`（全部详情）、`nopeday scan --html report.html`（浏览器报告）和 `nopeday ignore CVE-...`
+（排除；始终会说明隐藏了多少）。
 
 没有 root 权限也能运行，此时会列出无法查看的文件夹和其他用户的程序。在服务器上请用
 `sudo "$(command -v nopeday)" scan` 查看全部内容。

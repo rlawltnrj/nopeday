@@ -223,7 +223,6 @@
  "a CVE or GHSA ID": "CVE または GHSA の番号",
  "a CVE or GHSA ID, or a folder; without it, the list is shown": "CVE か GHSA の番号、またはフォルダー。省略すると一覧を表示します",
  "a fix is waiting": "更新が出ています",
- "a fix is waiting for {count} more places": "ほかに {count} か所で更新が出ています",
  "a note for yourself": "自分用のメモ",
  "a report for the browser, to print or to pass on": "印刷したり渡したりできるブラウザー用レポート",
  "also keep the report for nopeday last": "nopeday last で見られるようにレポートも保存する",
@@ -278,7 +277,6 @@
  "your list of what to leave out could not be read, so everything is shown: {error}": "除外の一覧を読めなかったため、すべて表示します: {error}",
  "{count} known vulnerabilities": "既知の脆弱性 {count} 件",
  "{count} known vulnerabilities concern this computer. What follows is sorted by what matters most.": "このコンピューターに関係する既知の脆弱性は {count} 件です。重要なものから並べています。",
- "{count} more places are urgent": "ほかに緊急の場所が {count} か所あります",
  "{count} more updates": "ほかの更新 {count} 件",
  "{file} cannot be written: there is no such folder, or it is a folder itself": "{file} に保存できません。そのフォルダーがないか、フォルダーの名前です",
  "{file} could not be read: {error}": "{file} を読めませんでした: {error}",
@@ -286,5 +284,8 @@
  "{what} is left out from now on. Every scan still says how many vulnerabilities that hides.": "これから {what} を除外します。隠れている脆弱性の数は、点検のたびに表示します。",
  "{what} is shown again.": "{what} をまた表示します。",
  "{what} was not left out.": "{what} は除外されていませんでした。",
- "the new version is installed": "新しいバージョンをインストールしました"
+ "the new version is installed": "新しいバージョンをインストールしました",
+ "system packages without a fix": "修正がまだないシステムパッケージ",
+ "more urgent places: {count}": "ほかの緊急の場所: {count}",
+ "more places with a waiting fix: {count}": "更新が出ているほかの場所: {count}"
 }

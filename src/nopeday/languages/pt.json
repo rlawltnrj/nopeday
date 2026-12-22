@@ -223,7 +223,6 @@
  "a CVE or GHSA ID": "um ID CVE ou GHSA",
  "a CVE or GHSA ID, or a folder; without it, the list is shown": "um ID CVE ou GHSA, ou uma pasta; sem ele, a lista é mostrada",
  "a fix is waiting": "há uma correção",
- "a fix is waiting for {count} more places": "há uma correção para mais {count} lugares",
  "a note for yourself": "uma nota para você",
  "a report for the browser, to print or to pass on": "um relatório para o navegador, para imprimir ou entregar",
  "also keep the report for nopeday last": "guardar também o relatório para nopeday last",
@@ -278,7 +277,6 @@
  "your list of what to leave out could not be read, so everything is shown: {error}": "sua lista do que deixar de fora não pôde ser lida, então tudo é mostrado: {error}",
  "{count} known vulnerabilities": "{count} vulnerabilidades conhecidas",
  "{count} known vulnerabilities concern this computer. What follows is sorted by what matters most.": "{count} vulnerabilidades conhecidas afetam este computador. O que segue está em ordem de importância.",
- "{count} more places are urgent": "mais {count} lugares são urgentes",
  "{count} more updates": "mais {count} atualizações",
  "{file} cannot be written: there is no such folder, or it is a folder itself": "não é possível gravar {file}: essa pasta não existe, ou é uma pasta",
  "{file} could not be read: {error}": "não foi possível ler {file}: {error}",
@@ -286,5 +284,8 @@
  "{what} is left out from now on. Every scan still says how many vulnerabilities that hides.": "{what} fica de fora a partir de agora. Cada verificação ainda diz quantas vulnerabilidades isso esconde.",
  "{what} is shown again.": "{what} é mostrado de novo.",
  "{what} was not left out.": "{what} não estava de fora.",
- "the new version is installed": "a versão nova está instalada"
+ "the new version is installed": "a versão nova está instalada",
+ "system packages without a fix": "pacotes do sistema sem correção",
+ "more urgent places: {count}": "outros lugares urgentes: {count}",
+ "more places with a waiting fix: {count}": "outros lugares com uma correção disponível: {count}"
 }

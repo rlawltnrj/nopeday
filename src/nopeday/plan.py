@@ -15,6 +15,7 @@ from .updates import Update
 from .versions import COMPARE, BadVersion
 
 SYSTEM = ("system", "")
+OPEN = ("system", "no fix yet")
 
 
 @dataclass
@@ -35,8 +36,10 @@ class Step:
         return next((h.finding.root for h in self.hits), "")
 
     def order(self) -> tuple:
-        # After what is urgent come the system packages: one command for a lot, and it breaks the least.
-        return (not self.urgent, self.key != SYSTEM, min((h.order() for h in self.hits), default=()))
+        """What is urgent by its danger, but first where something can be done. Then the system: one command for a lot."""
+        worst = min((h.order() for h in self.hits), default=())
+        helpless = not self.update.run and not any(h.exploited or h.malicious or h.finding.target for h in self.hits)
+        return (0, helpless, worst) if self.urgent else (1, self.key != SYSTEM, worst)
 
 
 def groups(hits: list[Hit], key: Callable[[Hit], object]) -> list[list[Hit]]:
@@ -83,8 +86,11 @@ def update(items: list[Hit]) -> Update:
             fixes.append((Copy(f.kind, f.what, f.where, f.root, f.version), wanted))
     if fixes:
         return updates.how_to_update(fixes)
-    text = t("no fix yet; look for a stopgap with: {command}", command=f"nopeday check {items[0].ids[0]}")
-    return Update(notes=(text,))
+    return Update(notes=(_stopgap(items[0].ids[0]),))
+
+
+def _stopgap(ident: str) -> str:
+    return t("no fix yet; look for a stopgap with: {command}", command=f"nopeday check {ident}")
 
 
 def system(items: list[Hit], waiting: dict[str, tuple]) -> Update:
@@ -110,7 +116,16 @@ def steps(result: Scan, hits: list[Hit]) -> list[Step]:
     if ours or own:
         counted = set(ids(ours)).union(*(cves for _, cves in own.values()))
         out.append(Step(SYSTEM, ours, system(ours, own), len(own), counted))
-    taken = {id(h) for h in ours}
+    unfixed = [
+        h
+        for h in here
+        if h.finding.kind in ("system", "kernel") and h.finding.state == "vulnerable" and not h.finding.fix
+    ]
+    if unfixed:
+        names = list(dict.fromkeys(h.finding.what for h in unfixed))
+        first = [next(h.ids[0] for h in unfixed if h.finding.what == n) for n in names[:3]]
+        out.append(Step(OPEN, unfixed, Update(notes=(_stopgap(first[0]), *(f"nopeday check {i}" for i in first[1:]))), 0, set(ids(unfixed))))
+    taken = {id(h) for h in [*ours, *unfixed]}
     nodes = {h.finding.root for h in here if (h.finding.kind, h.finding.what) == ("runtime", "node") and h.finding.fix}
     bundled: dict[str, list[Hit]] = {}
     for h in here:

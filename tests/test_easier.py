@@ -90,7 +90,7 @@ def test_the_first_screen_is_short_and_says_how_much_more_there_is(capsys):
     text = capsys.readouterr().out
     assert len(text.splitlines()) < 50
     assert "1. demo 1.0.0 -> 2.0.0  [high, exploited in the wild, running]" in text and "/srv/late" in text
-    assert "a fix is waiting for 26 more places" in text and "stopgap" in text and "Could not be decided" in text
+    assert "more places with a waiting fix: 26" in text and "stopgap" in text and "Could not be decided" in text
     assert "gap 2" in text and "gap 3" not in text and "... and 6 more" in text and "* reboot" in text
 
 
@@ -107,6 +107,20 @@ def test_all_system_packages_are_one_step():
     assert first.urgent and first.key == ("npm", "/srv/shop") and third.key == ("npm", "/srv/b")
     assert second.key == plan.SYSTEM and second.update.command() == "sudo apt update && sudo apt upgrade"
     assert second.counted == {CVE, OTHER, "CVE-2030-3333"} and second.waiting == 2
+
+
+def test_the_worst_comes_first_but_not_what_nobody_can_fix():
+    system = system_hit(running=True)
+    site = hit(OTHER, "core", "/var/www", kind="wordpress", running=True, severity="critical")
+    unfixed = [system_hit("CVE-2030-3333", w, target="", running=True, severity="critical") for w in ("glibc", "krb5")]
+    hits = [system, *unfixed, site]
+    for h in hits:
+        h.finding.network = True
+    steps = plan.steps(Scan("2030-01-01"), hits)
+    assert [s.key for s in steps] == [("wordpress", "/var/www"), plan.SYSTEM, plan.OPEN] and all(s.urgent for s in steps)
+    for h in unfixed:
+        h.exploited = "2030-01-01"
+    assert plan.steps(Scan("2030-01-01"), hits)[0].key == plan.OPEN
 
 
 def test_an_old_process_is_not_solved_by_another_upgrade():

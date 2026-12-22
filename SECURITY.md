@@ -8,6 +8,8 @@ Of particular interest:
 
 - a request that reveals what is installed on the computer
 - a command that is printed and does something else than it says, for example because of a crafted file or image name
+- `nopeday fix` running something without a yes, or something else than it showed
+- a script or a link of somebody else in the HTML report
 - text from a public source or an AI that is executed, or shown without its label
 - a result that says "fixed" or "not found" although the check failed
 

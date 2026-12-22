@@ -9,11 +9,15 @@ security team, so every sentence it prints must be understandable without one.
 - `ubuntu.py`, `debian.py`, `alpine.py` (chosen by `trackers.py`) security data of the distributions
 - `machine.py`, `packages.py`, `images.py` what is here: disk, processes, system packages, containers
 - `versions.py` order of versions · `judge.py` the verdict on one copy · `scan.py` everything together
-- `report.py` all output for people · `lang.py` + `languages/*.json` translations · `advise.py` checks AI advice
+- `updates.py` which command updates what · `plan.py` the steps, in order · `fix.py` runs them · `ignore.py` what is left out
+- `report.py` output for people · `page.py` the HTML report (no scripts, everything through `e`) · `lang.py` + `languages/*.json` translations · `advise.py` checks AI advice
 
 ## Rules
 
-1. Read only. No feature may change the system, run a fix, or send an exploit or a probe, not even to localhost.
+1. Everything but `nopeday fix` is read only, and nothing ever sends an exploit or a probe, not even to localhost.
+   `fix.py` is the only module that runs an update: after a yes typed at a terminal for that very command, as a list of
+   arguments without a shell, and only in the shapes of `fix.KNOWN`. No flag may skip the question. What changes a project,
+   a website or a container stays a command that is shown. Try changes with `eval/fix.sh`, in a container.
 2. Every request goes through `net.Client` to a listed host. Never put a package name, version or path into one.
 3. What could not be checked is `UNKNOWN` or a gap, never `FIXED` or `ABSENT`. A new source or ecosystem needs a test
    for that. A reader that fails raises or adds to `Inventory.unread`; it never returns an empty list instead.

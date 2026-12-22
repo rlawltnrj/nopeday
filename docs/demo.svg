@@ -1,30 +1,31 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 989 556" width="989" height="556" role="img" aria-label="Output of nopeday scan">
-<rect width="989" height="556" rx="10" fill="#11151c"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 989 594" width="989" height="594" role="img" aria-label="Output of nopeday">
+<rect width="989" height="594" rx="10" fill="#11151c"/>
 <g fill="#3a4250"><circle cx="22" cy="20" r="6"/><circle cx="42" cy="20" r="6"/><circle cx="62" cy="20" r="6"/></g>
 <g font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,'DejaVu Sans Mono','Noto Sans Mono CJK KR',monospace" font-size="13.4" fill="#d5dbe5">
-<text x="20" y="54" font-weight="700">$ nopeday scan</text>
-<text x="20" y="73">166 known vulnerabilities concern this machine; urgent places: 5</text>
-<text x="20" y="111">URGENT: in use here, and exploited or serious and listening on the network (5)</text>
-<text x="20" y="130">- /var/www/html (wordpress)  [critical, its project is running, open to the network]</text>
-<text x="52.2" y="149">6 packages with 72 known vulnerabilities</text>
-<text x="68.3" y="168">plugin/elementor 3.6.0 -&gt; 4.4.1  CVE-2023-48777, CVE-2022-1329 and 33 more</text>
-<text x="68.3" y="187">plugin/all-in-one-seo-pack 4.1.5.2 -&gt; newer than 5.0.5  CVE-2025-67950, CVE-2022-38093 and 13 more</text>
-<text x="68.3" y="206">plugin/woocommerce 8.1.0 -&gt; 11.1.0  CVE-2026-48888, CVE-2026-57777 and 8 more</text>
-<text x="68.3" y="225">core 6.4.1 -&gt; 7.2  WordPress, CVE-2024-31111 and 3 more</text>
-<text x="68.3" y="244">... and 2 more</text>
-<text x="52.2" y="263">fix: wp plugin update elementor all-in-one-seo-pack woocommerce contact-form-7 --path=/var/www/html &amp;&amp; wp core up…</text>
-<text x="68.3" y="282">or in the WordPress dashboard under Updates</text>
-<text x="68.3" y="301">(needs plugin/elementor 4.4.1, plugin/woocommerce 11.1.0, core 7.2, theme/astra 4.14.4 or later)</text>
-<text x="68.3" y="320">(if there is nothing newer than plugin/all-in-one-seo-pack 5.0.5, plugin/contact-form-7 6.0.5, there is no fix …</text>
-<text x="20" y="339">- guzzlehttp/guzzle 7.4.4 -&gt; 7.15.2  [high, its project is running, open to the network]</text>
-<text x="52.2" y="358">CVE-2022-31090, CVE-2022-31091, CVE-2026-69246, CVE-2026-67339 and 7 more: CURLOPT_HTTPAUTH option not cleared on…</text>
-<text x="52.2" y="377">/var/www/html/shop/vendor/guzzlehttp/guzzle</text>
-<text x="52.2" y="396">fix: cd /var/www/html/shop &amp;&amp; composer update guzzlehttp/guzzle --with-dependencies</text>
-<text x="68.3" y="415">(needs guzzlehttp/guzzle 7.15.2 or later)</text>
-<text x="20" y="434">- glibc 2.41-12+deb13u5 -&gt; 2.41-12+deb13u6  [high, running, open to the network]</text>
-<text x="52.2" y="453">CVE-2026-146837, CVE-2026-146838, CVE-2026-136270: The catopen function in the GNU C Library version 2.0 and late…</text>
-<text x="52.2" y="472">system package (libc-bin libc-dev-bin libc6 libc6-dev)</text>
-<text x="52.2" y="491">fix: sudo apt update &amp;&amp; sudo apt install --only-upgrade libc-bin libc-dev-bin libc6:amd64 libc6-dev:amd64</text>
-<text x="52.2" y="510">no fixed version yet for CVE-2026-146837, CVE-2026-146838</text>
-<text x="20" y="529">…</text>
+<text x="20" y="54" font-weight="700">$ nopeday</text>
+<text x="20" y="73">167 known vulnerabilities concern this machine; urgent places: 4</text>
+<text x="20" y="111">What to do first</text>
+<text x="20" y="130">1. /var/www/html (wordpress)  [critical, its project is running, open to the network]</text>
+<text x="44.15" y="149">6 packages with 72 known vulnerabilities: plugin/elementor, plugin/all-in-one-seo-pack, plugin/woocommerce, core a…</text>
+<text x="44.15" y="168">fix: wp plugin update elementor all-in-one-seo-pack woocommerce contact-form-7 --path=/var/www/html &amp;&amp; wp core upd…</text>
+<text x="60.25" y="187">or in the WordPress dashboard under Updates</text>
+<text x="60.25" y="206">(if there is nothing newer than plugin/all-in-one-seo-pack 5.0.5, plugin/contact-form-7 6.0.5, there is no fix y…</text>
+<text x="60.25" y="225">(run it as the user www-data, who owns the folder)</text>
+<text x="20" y="244">2. system packages  [high, running, open to the network]</text>
+<text x="44.15" y="263">5 packages with 38 known vulnerabilities</text>
+<text x="44.15" y="282">urgent among them: glibc</text>
+<text x="44.15" y="301">fix: sudo apt update &amp;&amp; sudo apt upgrade</text>
+<text x="20" y="320">3. guzzlehttp/guzzle 7.4.4 -&gt; 7.15.2  [high, its project is running, open to the network]</text>
+<text x="44.15" y="339">CVE-2022-31090, CVE-2022-31091, CVE-2026-69246 and 8 more: CURLOPT_HTTPAUTH option not cleared on change of origin</text>
+<text x="44.15" y="358">/var/www/html/shop/vendor/guzzlehttp/guzzle</text>
+<text x="44.15" y="377">fix: cd /var/www/html/shop &amp;&amp; composer update guzzlehttp/guzzle --with-dependencies</text>
+<text x="20" y="396">4. system packages without a fix  [high, running, open to the network]</text>
+<text x="44.15" y="415">3 packages with 7 known vulnerabilities</text>
+<text x="44.15" y="434">urgent among them: glibc, krb5, sqlite3</text>
+<text x="44.15" y="453">no fix yet; look for a stopgap with: nopeday check CVE-2026-146837</text>
+<text x="60.25" y="472">nopeday check CVE-2026-137717</text>
+<text x="60.25" y="491">nopeday check CVE-2026-154739</text>
+<text x="20" y="529">* the WSL kernel 6.18.58.1 is older than the newest release 6.18.68.2: in Windows, run wsl --update, then wsl --shutd…</text>
+<text x="20" y="548">* automatic security updates are off; turn them on with: sudo apt install unattended-upgrades &amp;&amp; sudo dpkg-reconfigur…</text>
+<text x="20" y="567">…</text>
 </g></svg>

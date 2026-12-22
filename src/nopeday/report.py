@@ -8,7 +8,7 @@ from . import judge, updates
 from .fix import can_run
 from .lang import N, t, visible
 from .packages import Copy
-from .plan import SYSTEM, Step, groups, ids, packages, place, steps, target
+from .plan import OPEN, SYSTEM, Step, groups, ids, packages, place, steps, target
 from .record import ON_DISK, Record
 from .scan import RANK, Hit, Scan
 
@@ -256,7 +256,7 @@ def _images(result: Scan, hits: list[Hit], limit: int) -> None:
 
 def _count(result: Scan, hits: list[Hit], new_only: bool) -> None:
     count = len({h.ids[0] for h in hits}.union(*([] if new_only else (cves for _, cves in result.updates.values()))))
-    urgent = len(groups([h for h in hits if h.tier == "urgent"], lambda h: (h.finding.image, place(h))))
+    urgent = sum(s.urgent for s in steps(result, hits))
     if new_only:
         say(t("{count} new vulnerabilities concern this machine since the last run; urgent places: {urgent}",
               count=count, urgent=urgent))  # fmt: skip
@@ -270,6 +270,8 @@ def label(step: Step) -> str:
     kind, where = step.key
     if step.key == SYSTEM:
         return t("system packages")
+    if step.key == OPEN:
+        return t("system packages without a fix")
     if kind == "image":
         return t("container image {name}", name=where)
     parts = packages(step.hits)
@@ -284,7 +286,7 @@ def about(step: Step) -> list[str]:
     """Which vulnerabilities, the exploited ones by name."""
     count = len(step.counted)
     known = [i for i in ids([h for h in step.hits if h.exploited]) if i in step.counted]
-    if step.key == SYSTEM:
+    if step.key in (SYSTEM, OPEN):
         names = list(dict.fromkeys(h.finding.what for h in step.hits if h.tier == "urgent"))
         number = max(step.waiting, len({h.finding.what for h in step.hits}))
         text = t("{packages} packages with {count} known vulnerabilities", packages=number, count=count)
@@ -311,7 +313,7 @@ def _npm(step: Step) -> list[str]:
 
 def show_update(step: Step) -> None:
     first, *notes = step.update.lines()
-    say(t("fix: {command}", command=first), "   ")
+    say(t("fix: {command}", command=first) if step.update.run else first, "   ")
     for note in notes:
         say(note, "     ")
 
@@ -336,8 +338,8 @@ def show_first(result: Scan, hits: list[Hit], new_only: bool, limit: int = 5) ->
         show_steps(todo[:limit])
     rest = todo[limit:]
     here = [h for h in hits if not h.finding.image]
-    more = [t("{count} more places are urgent", count=n) if (n := sum(s.urgent for s in rest)) else "",
-            t("a fix is waiting for {count} more places", count=n) if (n := sum(not s.urgent for s in rest)) else "",
+    more = [t("more urgent places: {count}", count=n) if (n := sum(s.urgent for s in rest)) else "",
+            t("more places with a waiting fix: {count}", count=n) if (n := sum(not s.urgent for s in rest)) else "",
             *(f"{t(TITLES[tier])} ({n})" if (n := len(groups([h for h in here if h.tier == tier], place))) else ""
               for tier in ("watch", "possible"))]  # fmt: skip
     if any(more):
@@ -366,7 +368,7 @@ def show_first(result: Scan, hits: list[Hit], new_only: bool, limit: int = 5) ->
 
 def show_hidden(result: Scan) -> None:
     if result.hidden:
-        urgent = len(groups([h for h in result.hidden if h.tier == "urgent"], lambda h: (h.finding.image, place(h))))
+        urgent = sum(s.urgent for s in steps(Scan(result.since), result.hidden))
         say(t("Left out because you asked for it: {count} vulnerabilities, urgent places: {urgent} (list: {command})",
               count=len(ids(result.hidden)), urgent=urgent, command="nopeday ignore"))  # fmt: skip
 

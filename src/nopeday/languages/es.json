@@ -223,7 +223,6 @@
  "a CVE or GHSA ID": "un ID CVE o GHSA",
  "a CVE or GHSA ID, or a folder; without it, the list is shown": "un ID CVE o GHSA, o una carpeta; sin él se muestra la lista",
  "a fix is waiting": "hay una corrección",
- "a fix is waiting for {count} more places": "hay una corrección para {count} lugares más",
  "a note for yourself": "una nota para usted",
  "a report for the browser, to print or to pass on": "un informe para el navegador, para imprimir o entregar",
  "also keep the report for nopeday last": "guardar también el informe para nopeday last",
@@ -278,7 +277,6 @@
  "your list of what to leave out could not be read, so everything is shown: {error}": "no se pudo leer su lista de omisiones, así que se muestra todo: {error}",
  "{count} known vulnerabilities": "{count} vulnerabilidades conocidas",
  "{count} known vulnerabilities concern this computer. What follows is sorted by what matters most.": "{count} vulnerabilidades conocidas afectan a este equipo. Lo que sigue está ordenado por importancia.",
- "{count} more places are urgent": "{count} lugares más son urgentes",
  "{count} more updates": "{count} actualizaciones más",
  "{file} cannot be written: there is no such folder, or it is a folder itself": "no se puede escribir {file}: no existe esa carpeta, o es una carpeta",
  "{file} could not be read: {error}": "no se pudo leer {file}: {error}",
@@ -286,5 +284,8 @@
  "{what} is left out from now on. Every scan still says how many vulnerabilities that hides.": "A partir de ahora se omite {what}. Cada análisis sigue diciendo cuántas vulnerabilidades oculta eso.",
  "{what} is shown again.": "{what} se muestra de nuevo.",
  "{what} was not left out.": "{what} no estaba omitido.",
- "the new version is installed": "la versión nueva está instalada"
+ "the new version is installed": "la versión nueva está instalada",
+ "system packages without a fix": "paquetes del sistema sin corrección",
+ "more urgent places: {count}": "más lugares urgentes: {count}",
+ "more places with a waiting fix: {count}": "más lugares con una corrección disponible: {count}"
 }
