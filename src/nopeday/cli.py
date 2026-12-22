@@ -11,6 +11,7 @@ import json
 import os
 import sys
 import textwrap
+from functools import cmp_to_key
 from pathlib import Path
 
 from . import __version__, advise, judge, machine, schedule
@@ -18,6 +19,7 @@ from . import scan as scanner
 from .net import Client, SourceError
 from .record import ID, Collector, Record
 from .ubuntu import Tracker
+from .versions import COMPARE, BadVersion
 
 HEAD = {
     judge.ACT: "ACT NOW: an affected version is running",
@@ -49,8 +51,11 @@ def say(text: str = "", indent: str = "") -> None:
 
 def _usage(f: judge.Finding) -> str:
     running = {True: "running", False: "not running", None: "running: cannot tell"}[f.running]
+    if f.running and not f.sure:
+        running = "its project is running"
     return (
-        running + {True: ", reachable from the network", False: ", not listening on the network", None: ""}[f.network]
+        running
+        + {True: ", listening on the network", False: ", listens only locally or not at all", None: ""}[f.network]
     )
 
 
@@ -108,9 +113,10 @@ def read_machine(client: Client, roots: list[str] | None, budget: float) -> judg
 
 
 TITLES = {
-    "urgent": "URGENT: in use here, and exploited or serious and reachable from the network",
+    "urgent": "URGENT: in use here, and exploited or serious and listening on the network",
     "fixable": "A fix is waiting",
-    "watch": "No fix yet, and serious: look for a stopgap with 'stopgap check <id>'",
+    "watch": "No fix yet, and serious: look for a stopgap with 'nopeday check <id>'",
+    "possible": "Could not be decided: look at these yourself",
 }
 
 
@@ -122,20 +128,41 @@ def _group(hits: list[scanner.Hit]) -> list[list[scanner.Hit]]:
     return list(groups.values())
 
 
+def _running(items: list[scanner.Hit]) -> str:
+    used = [h.finding for h in items if h.finding.running]
+    return "running" if any(f.sure for f in used) else "its project is running" if used else "not seen running"
+
+
+def _fix_for_all(items: list[scanner.Hit]) -> judge.Finding:
+    """Several CVEs of one package share one line, so it must name the version that fixes all of them."""
+    first = items[0].finding
+    same = [h.finding for h in items if h.finding.where == first.where]
+    if first.kind not in ("npm", "pypi") or not first.target:
+        return first
+    try:
+        order = cmp_to_key(COMPARE[first.kind])
+        return max((f for f in same if f.target), key=lambda f: order(f.target))
+    except BadVersion:
+        return first
+
+
 def _block(items: list[scanner.Hit]) -> None:
-    f = items[0].finding
+    f = _fix_for_all(items)
+    open_ids = {h.ids[0] for h in items if h.finding.state == "vulnerable" and not h.finding.fix}
     ids = list(dict.fromkeys(h.ids[0] for h in items))
     places = list(dict.fromkeys(h.finding.where for h in items))
     worst = min((h.severity for h in items), key=lambda s: scanner.RANK.get(s, 9))
     flags = [worst, "exploited in the wild" if any(h.exploited for h in items) else "",
-             "running" if any(h.finding.running for h in items) else "not seen running",
-             "reachable from the network" if any(h.finding.network for h in items) else ""]  # fmt: skip
+             _running(items),
+             "listening on the network" if any(h.finding.network for h in items) else ""]  # fmt: skip
     say(f"- {f.what} {f.version}  [{', '.join(x for x in flags if x)}]")
     more = f" and {len(ids) - 4} more" if len(ids) > 4 else ""
     say(f"{', '.join(ids[:4])}{more}{': ' + items[0].title if items[0].title else ''}", "    ")
     say(f"{places[0]}{f' and {len(places) - 1} more places' if len(places) > 1 else ''}", "    ")
-    if f.fix:
-        say(f"fix: {f.fix}", "    ")
+    if f.fix or f.state == "unknown":
+        say(f"fix: {f.fix}" if f.fix else f.why, "    ")
+    if f.fix and open_ids:
+        say(f"this does not fix {', '.join(sorted(open_ids)[:4])}, which have no fixed version yet", "    ")
 
 
 def show_scan(result: scanner.Scan, hits: list[scanner.Hit], new_only: bool, limit: int) -> None:
@@ -165,6 +192,8 @@ def show_scan(result: scanner.Scan, hits: list[scanner.Hit], new_only: bool, lim
         pro = sum("Ubuntu Pro only" in f.why for f, _ in result.updates.values())
         say(f"\nSecurity updates of any age waiting: {len(result.updates)} packages ({total} CVEs), "
             f"{pro} of them only with Ubuntu Pro")  # fmt: skip
+    if result.same_name:
+        say(f"{len(result.same_name)} new CVE records only share a name with a package here and were left out (--json)")
     if result.older_unfixed:
         say(f"{result.older_unfixed} older entries have no fix from Ubuntu and are not listed.")
     for n in result.notes:
@@ -177,7 +206,7 @@ def show_scan(result: scanner.Scan, hits: list[scanner.Hit], new_only: bool, lim
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="stopgap", description=__doc__)
+    parser = argparse.ArgumentParser(prog="nopeday", description=__doc__)
     parser.add_argument("--version", action="version", version=__version__)
     sub = parser.add_subparsers(dest="command", required=True)
     check = sub.add_parser("check", help="is this machine affected?")
@@ -187,7 +216,7 @@ def main(argv: list[str] | None = None) -> int:
     scan.add_argument("--days", type=int, default=14, help="how far back (default 14)")
     scan.add_argument("--new", action="store_true", help="only what the last --new run did not report")
     scan.add_argument("--all", action="store_true", help="list everything")
-    scan.add_argument("--save", action="store_true", help="also keep the report for 'stopgap last'")
+    scan.add_argument("--save", action="store_true", help="also keep the report for 'nopeday last'")
     advice = sub.add_parser("advise", help="check and print advice an AI wrote (JSON file)")
     advice.add_argument("--file", required=True, type=Path)
     sub.add_parser("last", help="print the report of the last scheduled scan")
@@ -209,7 +238,7 @@ def main(argv: list[str] | None = None) -> int:
         try:
             say(schedule.report_file().read_text())
         except OSError:
-            say("No scheduled scan has run yet; see: stopgap schedule")
+            say("No scheduled scan has run yet; see: nopeday schedule")
         return 0
     if args.command == "schedule":
         return run_schedule(args, parser)
@@ -293,7 +322,7 @@ def run_schedule(args: argparse.Namespace, parser: argparse.ArgumentParser) -> i
             say(f"# {schedule.folder() / name}\n{text}")
         say("Nothing was changed. Add --install to set this up, --remove to undo it.")
     elif schedule.install(args.at):
-        say(f"Scanning every day at {args.at}. Read the result with: stopgap last")
+        say(f"Scanning every day at {args.at}. Read the result with: nopeday last")
     else:
         say("systemd did not accept the timer; is a user session running? (systemctl --user status)")
         return 1
@@ -304,15 +333,19 @@ def run_scan(client: Client, args: argparse.Namespace) -> int:
     if not 1 <= args.days <= 365:
         say("--days must be between 1 and 365")
         return 2
+    if args.new and args.path:
+        say("--new compares whole scans, so it does not work with --path")
+        return 2
     result = scanner.scan(client, read_machine(client, args.path, args.budget), args.days)
-    hits = scanner.only_new(result.hits) if args.new else result.hits
+    hits = scanner.only_new(result.hits, not result.gaps) if args.new else result.hits
+    client.tidy()
     if args.show_queries:
         for url in client.log:
             print("GET", url, file=sys.stderr)
     if args.json:
         rows = [dataclasses.asdict(h) | {"verdict": h.finding.verdict, "tier": h.tier} for h in hits]
         out = {"since": result.since, "hits": rows, "updates": {k: c for k, (_, c) in result.updates.items()},
-               "notes": result.notes, "older_unfixed": result.older_unfixed, "not_checked": result.gaps,
+               "notes": result.notes, "older_unfixed": result.older_unfixed, "same_name_only": result.same_name, "not_checked": result.gaps,
                "examined": result.examined}  # fmt: skip
         print(json.dumps(out, indent=2))
     else:

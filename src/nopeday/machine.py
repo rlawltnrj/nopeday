@@ -334,6 +334,10 @@ def kernel_package(release: str, packages: dict[str, list[Installed]]) -> Instal
     return None
 
 
+def is_kernel(entry: Installed) -> bool:
+    return any(re.match(r"linux-(?:image|modules)-(?:unsigned-)?\d", b) for b in entry.binaries)
+
+
 def is_kernel_side_package(entry: Installed) -> bool:
     """Only headers, tools or documentation: files of the kernel source that are not a kernel."""
     return entry.source.startswith("linux") and all(MANY_PACKAGES.search(b) for b in entry.binaries)

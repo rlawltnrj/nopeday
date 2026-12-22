@@ -1,11 +1,11 @@
 """
-Builds an answer key for this machine without using stopgap's own code.
+Builds an answer key for this machine without using nopeday's own code.
 
 npm and PyPI: every installed package (plain `find`) against the full public OSV archives, compared with
 npm's own `semver` and Python's `packaging`. Ubuntu: what `pro fix --dry-run` says.
 The key holds local paths, so it stays in eval/local (ignored by git).
 
-Usage: python eval/build_truth.py OSV_DIR SEMVER_DIR   (OSV_DIR holds PyPI.zip and npm.zip)
+Usage: python eval/build_truth.py OSV_DIR SEMVER_DIR [SEED]   (OSV_DIR holds PyPI.zip and npm.zip)
 """
 
 import collections
@@ -64,7 +64,9 @@ def installed():
                         npm[d["name"]].append((str(d.get("version")), p[: -len("/package.json")]))
                 except (OSError, ValueError, AttributeError):
                     pass
-        elif "/lib/python" in p and (m := re.match(r"(.+?)-(\d[^-]*)", parts[-1].rsplit(".", 1)[0])):
+        elif ("/lib/python" in p or not re.search(r"/(?:pkgs|\.cache)/", p)) and (
+            m := re.match(r"(.+?)-(\d[^-]*)", parts[-1].rsplit(".", 1)[0])
+        ):
             pypi[re.sub(r"[-_.]+", "-", m[1]).lower()].append((m[2], p))
     return npm, pypi
 
@@ -142,7 +144,7 @@ def main():
     for cve, path in json.loads(done.stdout):
         truth[cve].add(path)
     print("packages", len(npm), len(pypi), "CVEs about them", len(seen), "with an affected copy", len(truth))
-    rng = random.Random(20261223)
+    rng = random.Random(int(sys.argv[3]) if len(sys.argv) > 3 else 20261223)
     yes, no = sorted(truth), sorted(set(seen) - set(truth))
     rng.shuffle(yes), rng.shuffle(no)
     pick = lambda a, b: {c: sorted(truth.get(c, [])) for c in yes[a:b] + no[a:b]}  # noqa: E731

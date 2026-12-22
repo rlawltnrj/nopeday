@@ -1,14 +1,16 @@
 import datetime as dt
+import io
 import json
 import lzma
+import zipfile
 
 import pytest
 
-from stopgap import advise, cli, judge, machine, scan, schedule
-from stopgap.net import Client, SourceError
-from stopgap.record import Collector, Component, Record, Text, workaround_section
-from stopgap.ubuntu import Status, Tracker, from_page
-from stopgap.versions import BadVersion, cmp_dpkg, cmp_semver, kernel_status, parse_range, satisfies
+from nopeday import advise, cli, fresh, judge, machine, scan, schedule
+from nopeday.net import Client, SourceError
+from nopeday.record import Collector, Component, Record, Text, workaround_section
+from nopeday.ubuntu import Status, Tracker, from_page
+from nopeday.versions import BadVersion, cmp_dpkg, cmp_semver, kernel_status, parse_range, satisfies
 
 CVE = "CVE-2030-1111"
 
@@ -321,10 +323,135 @@ def test_only_new(tmp_path):
     f = judge.Finding("demo", "/x", "1", "vulnerable")
     hit = scan.Hit([CVE], "t", "high", "2030-01-02", None, f)
     path = tmp_path / "s/seen.json"
-    assert scan.only_new([hit], path) == [hit]
-    assert scan.only_new([hit], path) == []
-    f.running = True  # it got worse: say so again
-    assert scan.only_new([hit], path) == [hit]
+    assert scan.only_new([hit], True, path) == [hit]
+    assert scan.only_new([hit], True, path) == []
+    f.running = f.network = True  # it became urgent: say so again, but only once
+    assert scan.only_new([hit], True, path) == [hit]
+    f.running = False
+    assert scan.only_new([hit], True, path) == []
+    assert scan.only_new([], False, path) == []  # a source was down: nothing is forgotten
+    assert scan.only_new([hit], True, path) == []
+    assert scan.only_new([], True, path) == [] and scan.only_new([hit], True, path) == [hit]
+
+
+# --- CVE records that the package databases do not have yet
+
+
+def cve_record(repo="acme/demo", versions=({"version": "1.0.0", "lessThan": "1.2.0", "status": "affected"},), **more):
+    return {"references": [f"https://github.com/{repo}/security/advisories/GHSA-2222-3333-4444"],
+            "affected": [{"vendor": "acme", "product": "Demo", "versions": list(versions)} | more]}  # fmt: skip
+
+
+def relation(tmp_path, record, repository):
+    folder = install_npm(tmp_path, "demo", "1.1.0")
+    (folder / "package.json").write_text(json.dumps({"name": "demo", "version": "1.1.0", "repository": repository}))
+    inventory = machine.inventory([str(tmp_path)])
+    return [r for _, _, r in fresh.match(record, fresh.by_name(inventory), inventory)]
+
+
+@pytest.mark.parametrize("repository, expected", [
+    ({"url": "git+https://github.com/Acme/demo.git"}, "confirmed"), ("acme/demo", "confirmed"), ("github:acme/demo", "confirmed"),
+    ("other/demo", "other"), ("acme/demo-js", "possible"), (None, "possible")])  # fmt: skip
+def test_a_shared_name_needs_the_same_repository(tmp_path, repository, expected):
+    assert relation(tmp_path, cve_record(), repository) == [expected]
+
+
+def test_a_registry_named_by_the_record_decides(tmp_path):
+    assert relation(tmp_path, cve_record(collectionURL="https://wordpress.org/plugins"), None) == []
+
+
+def test_check_uses_the_cve_record_when_no_package_database_knows_the_cve(tmp_path):
+    folder = install_npm(tmp_path, "demo", "1.1.0")
+    raw = cve_record()
+    page = {"cveMetadata": {}, "containers": {"cna": {"affected": raw["affected"], "references": [
+        {"url": u} for u in raw["references"]], "descriptions": [{"lang": "en", "value": "x"}]}}}  # fmt: skip
+    m = box(tmp_path, tracker=Tracker("now"))
+    record = Collector(Fake({"cveawg": page})).collect(CVE)
+    assert judge.judge(record, m).verdict == judge.UNKNOWN  # same name, nothing else
+    (folder / "package.json").write_text('{"name": "demo", "version": "1.1.0", "repository": "acme/demo"}')
+    report = judge.judge(record, box(tmp_path, tracker=Tracker("now")))
+    assert report.verdict == judge.PRESENT and report.findings[0].fix.endswith("demo@1.2.0")
+
+
+def test_ranges_of_cve_records():
+    assert fresh.ranges({"versions": [{"version": ">= 1.0, < 2.0"}]}) == ([[(">=", "1.0"), ("<", "2.0")]], True)
+    assert fresh.ranges({"versions": [{"version": "0", "lessThanOrEqual": "2.0"}]}) == ([[("<=", "2.0")]], True)
+    assert fresh.ranges({"versions": [{"version": "3.1", "status": "unaffected"}]}) == ([], False)
+    assert fresh.ranges({"versions": [{"version": "abc", "versionType": "git"}]}) == ([], False)
+    assert fresh.ranges({"versions": [{"version": "n/a"}], "defaultStatus": "affected"}) == ([], False)
+
+
+def test_daily_file(tmp_path):
+    def item(ident, published):
+        return json.dumps(
+            {
+                "cveMetadata": {"cveId": ident, "state": "PUBLISHED", "datePublished": published},
+                "containers": {"cna": cve_record() | {"references": ["broken", {"url": "u"}]}},
+            }
+        )
+
+    raw = io.BytesIO()
+    with zipfile.ZipFile(raw, "w") as z:
+        z.writestr("deltaCves/CVE-2030-1111.json", item(CVE, "2030-01-02T01:00:00Z"))
+        z.writestr("deltaCves/CVE-2020-1111.json", item("CVE-2020-1111", "2020-01-02T01:00:00Z"))
+        z.writestr("deltaCves/CVE-2030-2222.json", "{broken")
+    client = Fake({"2030-01-02_delta": raw.getvalue()})
+    client.cache = tmp_path
+    assert [(r["id"], r["references"]) for r in fresh.day(client, dt.date(2030, 1, 2))] == [(CVE, ["u"])]
+    assert fresh.day(Fake({}), dt.date(2030, 1, 3)) is None
+    with pytest.raises(SourceError):
+        fresh.day(Fake({"2030-01-04": b"no zip"}), dt.date(2030, 1, 4))
+
+
+# --- a normal Ubuntu kernel (the development machine runs WSL)
+
+
+def kernels():
+    return {"linux": [machine.Installed("linux", "1.0-1", ["linux-modules-6.8.0-1-generic", "linux-image-6.8.0-1-generic"]),
+                      machine.Installed("linux", "1.0-0", ["linux-modules-6.8.0-0-generic"])]}  # fmt: skip
+
+
+def test_scan_judges_the_running_kernel_only(monkeypatch, no_dpkg):
+    monkeypatch.setattr(machine, "foreign_updates", lambda: [])
+    t = tracker({CVE: {"status": "fixed", "source_fixed_version": "1.0-2"}}, source="linux")
+    t.packages["linux"]["source_versions"]["1.0-0"] = {}
+    m = box(None, packages=kernels(), tracker=t, kernel="6.8.0-1-generic")
+    result = scan.scan(Fake({"advisories": []}), m, 7, dt.date(2030, 1, 3))
+    assert [(h.finding.kind, h.finding.running, h.finding.version) for h in result.hits] == [("kernel", True, "1.0-1")]
+    assert "reboot" in result.hits[0].finding.fix and any("not running" in n for n in result.notes)
+    record = Collector(Fake({}), t).collect(CVE)
+    assert [f.verdict for f in judge.judge(record, m).findings] == [judge.ACT]
+
+
+def test_osvs_kernel_entry_is_not_something_unchecked(no_dpkg):
+    t = tracker({CVE: {"status": "fixed", "source_fixed_version": "1.0-1"}}, source="linux")
+    osv = {"id": CVE, "affected": [{"package": {"ecosystem": "Linux", "name": "Kernel"}, "ranges": []}]}
+    m = box(None, packages=kernels(), tracker=t, kernel="6.8.0-1-generic")
+    assert judge.judge(Collector(Fake({"osv.dev": osv}), t).collect(CVE), m).verdict == judge.FIXED
+
+
+def test_scan_names_packages_it_cannot_judge(monkeypatch, no_dpkg):
+    monkeypatch.setattr(machine, "foreign_updates", lambda: [])
+    m = box(None, packages=package("9-vendor"), tracker=tracker({CVE: {"status": "vulnerable"}}))
+    result = scan.scan(Fake({"advisories": []}), m, 7, dt.date(2030, 1, 3))
+    assert not result.hits and any("demo 9-vendor" in g for g in result.gaps)
+
+
+# --- how to update a copy
+
+
+@pytest.mark.parametrize("eco, root, inside, expected", [
+    ("npm", "/usr/lib", "node_modules/demo", "npm install -g --prefix /usr demo@1.2.0"),
+    ("npm", "/home/u/.nvm/versions/node/v24/lib", "node_modules/npm/node_modules/demo",
+     "npm install -g --prefix /home/u/.nvm/versions/node/v24 npm@latest"),
+    ("npm", "/home/u/.vscode-server/bin/x", "node_modules/demo", "update the program that owns ~/.vscode-server/bin"),
+    ("pypi", "/home/u/.local/share/uv/tools/ruff", "x", "uv tool upgrade ruff"),
+    ("pypi", "/home/u/app; rm -rf x/.venv", "x", "python3 -m pip install 'demo>=1.2.0'"),
+    ("npm", "/srv/a b", "node_modules/demo", "cd '/srv/a b' && npm install demo@1.2.0")])  # fmt: skip
+def test_update_commands(eco, root, inside, expected):
+    assert judge._how_to_update(machine.Copy(eco, "demo", f"{root}/{inside}", root, "1.0"), "1.2.0").startswith(
+        expected
+    )
 
 
 # --- advice written by an AI
@@ -352,6 +479,17 @@ def test_advice_needs_a_way_back_and_evidence():
 
 
 # --- output
+
+
+def test_one_fix_line_must_cover_every_cve_in_it(capsys):
+    # Seen on real data: four CVEs of one package, the first fixed in 1.11.0, another only in 1.11.2.
+    def hit(cve, target):
+        return scan.Hit([cve], "t", "high", "", None, judge.Finding("demo", "/x", "1.9.0", "vulnerable", kind="npm", target=target,
+                                                                     fix=target and f"install {target}"))  # fmt: skip
+
+    cli._block([hit("CVE-1", "1.9.2"), hit("CVE-2", "1.10.0"), hit("CVE-3", "1.9.9"), hit("CVE-4", "")])
+    out = capsys.readouterr().out
+    assert "fix: install 1.10.0" in out and "does not fix CVE-4" in out
 
 
 def test_public_text_cannot_control_the_terminal():

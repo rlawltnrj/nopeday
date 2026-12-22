@@ -1,4 +1,4 @@
-"""Scores stopgap against an answer key: python eval/run.py dev|test. Prints every disagreement."""
+"""Scores nopeday against an answer key: python eval/run.py dev|test. Prints every disagreement."""
 
 import json
 import os
@@ -6,10 +6,10 @@ import sys
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from stopgap import judge
-from stopgap.cli import read_machine
-from stopgap.net import Client
-from stopgap.record import Collector
+from nopeday import judge
+from nopeday.cli import read_machine
+from nopeday.net import Client
+from nopeday.record import Collector
 
 key = json.loads((Path(__file__).parent / "local" / f"{sys.argv[1]}.json").read_text())
 client = Client(token=os.environ.get("GITHUB_TOKEN"))
@@ -32,7 +32,6 @@ with ThreadPoolExecutor(6) as pool:
 right = false_safe = false_alarm = 0
 for cve, got, report, errors in results:
     want = set(key[cve])
-    want = {p for p in want if "/node_modules/" in p or "/lib/python" in p}
     missed, extra = want - got, got - want
     right += not missed and not extra
     calm = report.verdict in (judge.FIXED, judge.ABSENT)

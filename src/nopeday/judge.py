@@ -8,7 +8,7 @@ import shlex
 import shutil
 from dataclasses import dataclass, field
 
-from . import machine
+from . import fresh, machine
 from .machine import Copy, Installed, Inventory, Process, is_local
 from .record import Component, Record
 from .ubuntu import Status, Tracker, from_page
@@ -30,6 +30,8 @@ class Finding:
     fix: str = ""
     pids: list[int] = field(default_factory=list)
     kind: str = ""
+    target: str = ""  # the version the fix leads to
+    sure: bool = True  # False: a program of the same project or environment runs, which may not use this package
 
     @property
     def verdict(self) -> str:
@@ -40,6 +42,21 @@ class Finding:
         if self.state == "fixed":
             return FIXED
         return ACT if self.running else PRESENT
+
+
+def judge_fresh(copy: Copy, component: Component, relation: str, procs: list[Process]) -> Finding | None:
+    """A copy judged by the CVE record alone. A shared name is worth a look, never a verdict."""
+    f = judge_copy(copy, component, procs)
+    if f is None or relation == fresh.OTHER:
+        return None
+    if relation == fresh.CONFIRMED:
+        f.why += " of the CVE record; the package databases do not list it yet"
+    elif f.state == "fixed":
+        return None
+    else:
+        f.state, f.fix = "unknown", ""
+        f.why = "it has the name and a version the CVE record gives, but nothing confirms that it is the same project"
+    return f
 
 
 @dataclass
@@ -111,7 +128,8 @@ def _named(copy: Copy, p: Process) -> bool:
     )
 
 
-def _copy_fix(copy: Copy, component: Component) -> str:
+def _target(copy: Copy, component: Component) -> str:
+    """The first version outside the ranges this copy is in."""
     fixes = []
     for constraints in component.ranges:
         try:
@@ -120,21 +138,37 @@ def _copy_fix(copy: Copy, component: Component) -> str:
         except BadVersion:
             continue
     try:
-        target = lowest(copy.ecosystem, fixes)
+        return lowest(copy.ecosystem, fixes) or ""
     except BadVersion:
-        target = None
-    if not target:
         return ""
-    if owner := re.search(r"/(?:home/[^/]+|root)/(\.(?!venv\b)[^/]+(?:/[^/]+)?)", copy.root):
-        # An editor, a plug-in, a tool manager: changing files inside breaks at its next update.
+
+
+def _how_to_update(copy: Copy, target: str) -> str:
+    """The command of whatever manages this copy. Changing files behind a manager's back does not last."""
+    root, quote = copy.root, shlex.quote
+    if m := re.search(r"/uv/tools/([^/]+)$", root):
+        return f"uv tool upgrade {quote(m[1])}   (needs {copy.name} {target} or later)"
+    if m := re.search(r"/pipx/venvs/([^/]+)$", root):
+        return f"pipx upgrade {quote(m[1])}   (needs {copy.name} {target} or later)"
+    if "/.cache/uv/" in root:
+        return (
+            f"a cached uvx environment: run the tool again as uvx <tool>@latest (needs {copy.name} {target} or later)"
+        )
+    if copy.ecosystem == "npm" and root.endswith("/lib"):
+        package = copy.path.removeprefix(f"{root}/node_modules/").split("/node_modules/")[0]
+        wanted = f"{package}@{target}" if package == copy.name else f"{package}@latest"
+        return f"npm install -g --prefix {quote(os.path.dirname(root))} {quote(wanted)}"
+    if owner := re.search(r"^/(?:home/[^/]+|root)/(\.(?!venv\b|local$)[^/]+(?:/[^/]+)?)", root):
         return f"update the program that owns ~/{owner[1]} until it ships {copy.name} {target} or later"
     if copy.ecosystem == "pypi":
-        python = os.path.join(copy.root, "bin", "python")
-        python = python if os.path.exists(python) else "python3"
-        return f"{shlex.quote(python)} -m pip install {shlex.quote(f'{copy.name}>={target}')}"
+        if os.path.isdir(os.path.join(root, "conda-meta")):
+            return f"conda update -p {quote(root)} {quote(copy.name)}   (needs {target} or later)"
+        python = os.path.join(root, "bin", "python")
+        python = quote(python) if os.path.exists(python) else "python3"
+        return f"{python} -m pip install {quote(f'{copy.name}>={target}')}"
     if copy.path.count("/node_modules/") > 1:
-        return f"update the package that brings in {copy.name} until it uses {target} or later (npm ls {copy.name})"
-    return f"cd {shlex.quote(copy.root)} && npm install {shlex.quote(f'{copy.name}@{target}')}"
+        return f"cd {quote(root)} && npm ls {quote(copy.name)}   (update what brings it in, until {target} or later)"
+    return f"cd {quote(root)} && npm install {quote(f'{copy.name}@{target}')}"
 
 
 def judge_copy(copy: Copy, component: Component, procs: list[Process]) -> Finding | None:
@@ -154,7 +188,8 @@ def judge_copy(copy: Copy, component: Component, procs: list[Process]) -> Findin
         running, users = users_of(copy, procs)
         f.state, f.running, f.pids = "vulnerable", running, [p.pid for p in users]
         f.network = _network(users)
-        f.fix = _copy_fix(copy, component)
+        f.target = _target(copy, component)
+        f.fix = _how_to_update(copy, f.target) if f.target else ""
         f.why = "version is in the affected range"
         named = [p for p in users if _named(copy, p)]
         if named:
@@ -163,6 +198,7 @@ def judge_copy(copy: Copy, component: Component, procs: list[Process]) -> Findin
             f.running, f.pids, f.network = False, [], None
             f.why += "; a program of this project is running, but this package is only for its development"
         elif users:
+            f.sure = False
             f.why += "; a program of the same project is running and may load it"
     elif failed or not (component.ranges or component.exact):
         f.why = "the affected versions could not be compared"
@@ -301,10 +337,11 @@ def ubuntu_answers(record: Record, m: Machine) -> dict[str, Status]:
 
 def judge(record: Record, m: Machine) -> Report:
     report = Report()
-    components = list(record.components.values())
+    # OSV lists the kernel as a package of its own ecosystem; it is judged below as what is running.
+    components = [c for c in record.components.values() if c.ecosystem.lower() != "linux"]
     answers = ubuntu_answers(record, m)
     names = {c.name.rsplit("/", 1)[-1].lower() for c in components}
-    names |= {p.split()[-1].lower() for p in record.products if p}
+    names |= {p.lower() for p in record.bare_products}
     is_kernel = bool(record.kernel) or "linux" in answers
 
     # 1. language packages
@@ -332,9 +369,10 @@ def judge(record: Record, m: Machine) -> Report:
     elif answers:
         for source in sorted(answers.keys() & m.packages.keys()):
             for entry in m.packages[source]:
-                if is_kernel and source.startswith("linux"):
-                    if machine.is_kernel_side_package(entry):
-                        report.scope.append(f"{source} {entry.version}: only headers or tools, not a kernel")
+                if is_kernel and machine.is_kernel_side_package(entry):
+                    report.scope.append(f"{source} {entry.version}: only headers or tools, not a kernel")
+                    continue
+                if is_kernel and machine.is_kernel(entry):
                     continue  # the running kernel is judged below
                 report.findings.append(judge_package(entry, answers[source], m))
         listed = sorted(answers)
@@ -353,6 +391,12 @@ def judge(record: Record, m: Machine) -> Report:
     # 4. what this tool cannot look for
     if other := sorted({f"{c.name} ({c.ecosystem})" for c in components} - {f"{c.name} ({c.ecosystem})" for c in here}):
         report.gaps.append(f"cannot look for {', '.join(other[:6])}")
+    if not components and record.raw:
+        # Too new for the package databases, but the CVE record may name something that is installed.
+        for component, copies, relation in fresh.match(record.raw, fresh.by_name(m.inventory), m.inventory):
+            report.findings += [f for c in copies if (f := judge_fresh(c, component, relation, m.procs))]
+            if relation == fresh.OTHER:
+                report.scope.append(f"{component.name} ({component.ecosystem}) here is another project of that name")
     if not (components or answers or is_kernel):
         report.gaps.append(f"cannot look for {', '.join(record.products[:4]) or 'the affected product'}")
     if m.packages is not None:

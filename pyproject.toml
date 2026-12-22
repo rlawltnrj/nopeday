@@ -3,7 +3,7 @@ requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [project]
-name = "stopgap-cve"
+name = "nopeday"
 version = "0.0.1"
 description = "Give it a CVE: is this machine affected, is it running, and what can you do until the patch is in?"
 readme = "README.md"
@@ -15,10 +15,10 @@ dependencies = ["packaging>=23.0"]
 dev = ["pytest>=8", "ruff>=0.6"]
 
 [project.scripts]
-stopgap = "stopgap.cli:main"
+nopeday = "nopeday.cli:main"
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/stopgap"]
+packages = ["src/nopeday"]
 
 [tool.ruff]
 line-length = 120

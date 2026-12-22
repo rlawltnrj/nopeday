@@ -9,7 +9,7 @@ from pathlib import Path
 
 from .scan import state_file
 
-NAME = "stopgap-scan"
+NAME = "nopeday-scan"
 
 
 def report_file() -> Path:
@@ -21,10 +21,10 @@ def units(at: str) -> dict[str, str]:
         raise ValueError("give the time as HH:MM")
     program = str(Path(sys.executable)).replace("%", "%%")
     return {
-        f"{NAME}.service": "[Unit]\nDescription=stopgap: recent vulnerabilities that concern this machine\n\n"
-        f'[Service]\nType=oneshot\nNice=15\nExecStart="{program}" -m stopgap.cli scan --new --save\n'
+        f"{NAME}.service": "[Unit]\nDescription=nopeday: recent vulnerabilities that concern this machine\n\n"
+        f'[Service]\nType=oneshot\nNice=15\nExecStart="{program}" -m nopeday.cli scan --new --save\n'
         "SuccessExitStatus=10 12 13\n",
-        f"{NAME}.timer": f"[Unit]\nDescription=Daily stopgap scan\n\n[Timer]\nOnCalendar=*-*-* {at}:00\n"
+        f"{NAME}.timer": f"[Unit]\nDescription=Daily nopeday scan\n\n[Timer]\nOnCalendar=*-*-* {at}:00\n"
         "RandomizedDelaySec=10min\nPersistent=true\n\n[Install]\nWantedBy=timers.target\n",
     }
 

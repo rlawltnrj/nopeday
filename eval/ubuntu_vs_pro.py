@@ -6,9 +6,9 @@ import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
 
-from stopgap import judge, machine
-from stopgap.net import Client
-from stopgap.ubuntu import Tracker
+from nopeday import judge, machine
+from nopeday.net import Client
+from nopeday.ubuntu import Tracker
 
 count, seed = int(sys.argv[1]) if len(sys.argv) > 1 else 16, int(sys.argv[2]) if len(sys.argv) > 2 else 1
 packages, tracker = machine.installed(), Tracker.load(Client(), machine.codename())
@@ -52,6 +52,6 @@ same = 0
 for cve, t in zip(chosen, theirs, strict=True):
     o = ours(cve)
     same += o == t
-    print(cve, "stopgap:", o, "| pro fix:", t, "" if o == t else "  <-- differs")
+    print(cve, "nopeday:", o, "| pro fix:", t, "" if o == t else "  <-- differs")
 answered = sum(t != "no answer" for t in theirs)
 print(f"\nagree {same}/{answered} (no answer from pro: {len(chosen) - answered})")

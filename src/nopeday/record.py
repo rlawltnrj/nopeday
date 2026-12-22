@@ -55,6 +55,8 @@ class Record:
     kernel: list[dict] = field(default_factory=list)
     kernel_official: bool = False
     products: list[str] = field(default_factory=list)
+    bare_products: list[str] = field(default_factory=list)  # without the vendor
+    raw: dict[str, Any] = field(default_factory=dict)  # what fresh.match needs of the CVE record
     texts: list[Text] = field(default_factory=list)
     stopgaps: list[Text] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
@@ -187,6 +189,8 @@ class Collector:
         for product in _list(cna.get("affected")):
             vendor, name = str(product.get("vendor") or ""), str(product.get("product") or "")
             label = name if vendor.lower() in ("", "n/a", name.lower()) else f"{vendor} {name}"
+            if name and name not in record.bare_products:
+                record.bare_products.append(name)
             if label and label not in record.products:
                 record.products.append(label)
             if vendor.lower() in ("linux", "kernel.org") and name.lower() in (
@@ -196,6 +200,8 @@ class Collector:
             ):
                 record.kernel.append(product)
                 record.kernel_official = meta.get("assignerShortName") == "Linux"
+        record.raw = {"references": [str(r.get("url") or "") for r in _list(cna.get("references"))],
+                      "affected": _list(cna.get("affected"))}  # fmt: skip
         for ref in _list(cna.get("references")):
             if m := _REPO_ADVISORY.match(str(ref.get("url") or "")):
                 # The project's own advisory is often public weeks before the global database has it.

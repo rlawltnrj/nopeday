@@ -9,6 +9,7 @@ import hashlib
 import http.client
 import json
 import os
+import re
 import threading
 import time
 import urllib.error
@@ -25,6 +26,8 @@ HOSTS = frozenset(
         "ubuntu.com",
         "www.cisa.gov",
         "security-metadata.canonical.com",
+        "github.com",
+        "release-assets.githubusercontent.com",
     }  # fmt: skip
 )
 MAX_BYTES = 60_000_000
@@ -42,7 +45,9 @@ def _allowed(url: str) -> bool:
 
 class _SameHosts(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):  # type: ignore[no-untyped-def]
-        if not _allowed(newurl) or urlsplit(newurl).hostname != urlsplit(req.full_url).hostname:
+        old, new = urlsplit(req.full_url).hostname, urlsplit(newurl).hostname
+        release = (old, new) == ("github.com", "release-assets.githubusercontent.com")
+        if not _allowed(newurl) or not (old == new or release):
             raise SourceError(f"{req.full_url} redirected somewhere unexpected")
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
@@ -50,7 +55,7 @@ class _SameHosts(urllib.request.HTTPRedirectHandler):
 class Client:
     def __init__(self, cache: Path | None = None, token: str | None = None, timeout: float = 20) -> None:
         base = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
-        self.cache = cache or base / "stopgap"
+        self.cache = cache or base / "nopeday"
         self.token = token
         self.timeout = timeout
         self.log: list[str] = []
@@ -68,7 +73,7 @@ class Client:
             pass
         self.log.append(url)
         host = urlsplit(url).hostname
-        headers = {"User-Agent": "stopgap-cve"}
+        headers = {"User-Agent": "nopeday"}
         if self.token and host == "api.github.com":
             headers["Authorization"] = f"Bearer {self.token}"
         try:
@@ -83,14 +88,29 @@ class Client:
             raise SourceError(f"{host}: {type(exc).__name__}") from exc
         if len(raw) > MAX_BYTES:
             raise SourceError(f"{host} sent too much data")
+        if ttl:
+            self.keep(entry, raw)
+        return raw
+
+    def keep(self, entry: Path, raw: bytes) -> None:
         try:
             self.cache.mkdir(parents=True, exist_ok=True, mode=0o700)
-            part = entry.with_suffix(f".{os.getpid()}.{threading.get_ident()}.part")
+            part = entry.with_name(f"{entry.name}.{os.getpid()}.{threading.get_ident()}.part")
             part.write_bytes(raw)
             part.replace(entry)
         except OSError:
             pass
-        return raw
+
+    def tidy(self, older_than: float = 40 * 86400) -> None:
+        """Delete this program's own old cache files."""
+        for path in self.cache.glob("*"):
+            if re.fullmatch(r"[0-9a-f]{64}|cves-[\d-]{10}\.json|.+\.part", path.name):
+                try:
+                    age = time.time() - path.stat().st_mtime
+                    if age > (older_than if path.name.startswith("cves-") else 2 * 86400):
+                        path.unlink()
+                except OSError:
+                    continue
 
     def get(self, url: str, ttl: float = TTL, timeout: float | None = None) -> Any | None:
         """The parsed JSON, or None for 404."""
