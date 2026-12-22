@@ -13,7 +13,8 @@ from .versions import BadVersion, Constraint, parse_range
 
 ID = re.compile(r"CVE-\d{4}-\d{4,19}|GHSA(?:-[23456789cfghjmpqrvwx]{4}){3}", re.IGNORECASE)
 ECOSYSTEMS = {"npm": "npm", "wordpress": "wordpress", "pypi": "pypi", "pip": "pypi", "composer": "composer", "packagist": "composer",
-              "maven": "maven", "rubygems": "rubygems"}  # fmt: skip
+              "maven": "maven", "rubygems": "rubygems", "bitnami": "runtime"}  # fmt: skip
+RUNTIMES = {"python": ("python", "cpython"), "node": ("node", "node.js", "nodejs"), "php": ("php",)}
 ON_DISK = frozenset({*ECOSYSTEMS.values(), "wordpress"})  # what machine.inventory can find
 _REPO_ADVISORY = re.compile(
     r"https://github\.com/([A-Za-z0-9-]+/[\w.-]+)/security/advisories/(GHSA(?:-[0-9a-z]{4}){3})"
@@ -197,6 +198,8 @@ class Collector:
             if eco.startswith("WordPress"):
                 kind = eco.partition(":")[2].lower()
                 eco, name = "wordpress", f"{kind}/{name}" if kind in ("plugin", "theme") else "core"
+            if eco == "Bitnami" and name not in RUNTIMES:
+                continue
             if not name or ":" in eco or eco in ("Debian", "Ubuntu", "GIT"):
                 continue  # distributions are read from their own tracker
             comp = self._component(record, eco, name, ident)
@@ -327,8 +330,11 @@ class Collector:
         for advisory in _list(got.get("github")):
             self._github(record, advisory, "GitHub advisory")
         aliases = (got.get("osv") or {}).get("aliases") if isinstance(got.get("osv"), dict) else None
-        for alias in aliases if isinstance(aliases, list) else []:
-            if re.fullmatch(r"(?:GHSA|PYSEC)-[\w-]{4,40}", str(alias)):
+        aliases = list(aliases) if isinstance(aliases, list) else []
+        named = {p.lower() for p in record.bare_products}
+        aliases += [f"BIT-{k}-{cve[4:]}" for k, words in RUNTIMES.items() if cve and named & set(words)]
+        for alias in dict.fromkeys(aliases):
+            if re.fullmatch(r"(?:GHSA|PYSEC|BIT-(?:python|node|php))-[\w-]{4,40}", str(alias)):
                 data = self._get(record, f"https://api.osv.dev/v1/vulns/{alias}")
                 if isinstance(data, dict):
                     self._alias(record, data)

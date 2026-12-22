@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import re
-import subprocess
 from collections.abc import Callable
 from functools import cmp_to_key
 from itertools import zip_longest
@@ -54,14 +53,41 @@ def cmp_pep440(a: str, b: str) -> int:
     return (va > vb) - (va < vb)
 
 
-def cmp_dpkg(a: str, b: str) -> int:
-    for v in (a, b):
-        if not re.fullmatch(r"(?:\d+:)?\d[A-Za-z0-9.+~:-]*", v):
-            raise BadVersion(v)
-    for op, value in (("lt", -1), ("gt", 1)):
-        if subprocess.run(["dpkg", "--compare-versions", a, op, b], check=False).returncode == 0:
-            return value
+_DPKG = re.compile(r"(?:(\d+):)?([A-Za-z0-9.+~:-]*?)(?:-([A-Za-z0-9.+~]*))?")
+
+
+def _dpkg_order(char: str) -> int:
+    """~ sorts before the end of the text, letters before everything else."""
+    return -1 if char == "~" else ord(char) if char.isalpha() else ord(char) + 256
+
+
+def _dpkg_part(a: str, b: str) -> int:
+    while a or b:
+        x, y = re.match(r"\D*", a)[0], re.match(r"\D*", b)[0]  # type: ignore[index]
+        for c, d in zip_longest(x, y):
+            m, n = (_dpkg_order(k) if k else 0 for k in (c, d))
+            if m != n:
+                return 1 if m > n else -1
+        a, b = a[len(x) :], b[len(y) :]
+        x, y = re.match(r"\d*", a)[0], re.match(r"\d*", b)[0]  # type: ignore[index]
+        if int(x or 0) != int(y or 0):
+            return 1 if int(x or 0) > int(y or 0) else -1
+        a, b = a[len(x) :], b[len(y) :]
     return 0
+
+
+def cmp_dpkg(a: str, b: str) -> int:
+    """Debian's order: epoch, version, revision. eval/dpkg_order.py compares it with dpkg itself."""
+    parts = []
+    for version in (a, b):
+        m = _DPKG.fullmatch(version) if len(version) <= 200 else None
+        if not m or not m[2][:1].isdigit():
+            raise BadVersion(version)
+        parts.append((int(m[1] or 0), m[2], m[3] or ""))
+    (epoch, version, revision), (epoch2, version2, revision2) = parts
+    if epoch != epoch2:
+        return 1 if epoch > epoch2 else -1
+    return _dpkg_part(version, version2) or _dpkg_part(revision, revision2)
 
 
 # Words in version numbers, relative to the plain release (0). Every ecosystem has its own idea of the rest.
@@ -129,6 +155,7 @@ def cmp_apk(a: str, b: str) -> int:
 COMPARE: dict[str, Callable[[str, str], int]] = {
     "npm": cmp_semver,
     "pypi": cmp_pep440,
+    "runtime": cmp_pep440,  # Python, Node.js and PHP themselves: 3.14.0rc1, 24.1.0, 8.4.0RC1
     "dpkg": cmp_dpkg,
     "apk": cmp_apk,
     **{e: _worded(e) for e in _WORDS},

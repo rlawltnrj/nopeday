@@ -46,6 +46,29 @@ def composer(path: str) -> list[Copy]:
         return []
 
 
+HEADERS = ("*/include/python3*/patchlevel.h", "*/include/node/node_version.h", "*/php/main/php_version.h")
+
+
+def runtime(path: str) -> Copy | None:
+    """Python, Node.js or PHP itself, installed without the system's package manager; its headers name the version."""
+    text = _read(path)
+    if path.startswith("/usr/include/") or "/pkgs/" in path:
+        return None  # the system's own package, or a download
+    if m := re.search(r'^#define PY_VERSION\s+"([\w.]+?)\+?"', text, re.MULTILINE):
+        name, version = "python", m[1]
+    elif m := re.search(r'^#define PHP_VERSION\s+"([\w.]+)', text, re.MULTILINE):
+        name, version = "php", m[1]
+    else:
+        parts = [
+            re.search(rf"^#define NODE_{k}_VERSION\s+(\d+)", text, re.MULTILINE) for k in ("MAJOR", "MINOR", "PATCH")
+        ]
+        if not all(parts):
+            return None
+        name, version = "node", ".".join(p[1] for p in parts if p)
+    root = path.split("/include/")[0] or "/"
+    return Copy("runtime", name, root, root, version)
+
+
 def gem(path: str) -> Copy | None:
     """specifications/NAME-VERSION[-PLATFORM].gemspec"""
     m = re.fullmatch(r"(.+?)-(\d+(?:\.\w+)*)(?:-[\w-]+)?\.gemspec", os.path.basename(path))

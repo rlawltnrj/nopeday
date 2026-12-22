@@ -151,5 +151,7 @@
  "the image {name} could not be read: {error}": "이미지 {name}을(를) 읽지 못했습니다: {error}",
  "the fix is prepared but not released": "수정이 준비됐지만 아직 배포되지 않음",
  "the fix was postponed": "수정이 미뤄짐",
- "no fix is planned": "수정 계획 없음"
+ "no fix is planned": "수정 계획 없음",
+ "install a newer {name} from where this one came from": "이 {name}을(를) 받은 곳에서 새 버전을 설치하세요",
+ "not fixed in the {series} series, only in {version}": "{series} 계열에는 수정이 없고 {version}에서만 고쳐짐"
 }

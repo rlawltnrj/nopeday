@@ -165,7 +165,7 @@ def _units(roots: list[str], found: Inventory) -> list[str]:
 
 
 WANTED = ("*/node_modules/*/package.json", "*.dist-info", "*.egg-info", "*/composer/installed.json",
-          "*/specifications/*.gemspec", "*.jar", "*.war", "*/wp-includes/version.php")  # fmt: skip
+          "*/specifications/*.gemspec", "*.jar", "*.war", "*/wp-includes/version.php", *packages.HEADERS)  # fmt: skip
 
 
 def _find(unit: str, deadline: float, depth: int | None = None) -> tuple[list[str], int, bool]:
@@ -230,6 +230,9 @@ def _add(found: Inventory, path: str) -> None:
     folder, base = os.path.split(path)
     if base == "installed.json":
         for copy in packages.composer(path):
+            found.add(copy)
+    elif base.endswith(".h"):
+        if copy := packages.runtime(path):
             found.add(copy)
     elif base == "version.php":
         for copy in packages.wordpress(os.path.dirname(folder)):
@@ -343,8 +346,10 @@ def foreign_updates(distribution: str) -> list[tuple[str, str, str]]:
         elif last and re.match(rf"\s*release .*\bo={distribution}\b", line):
             own.add(last)
     out = []
+    policy = run("apt-cache", "policy", *sorted({r[0] for r in rows})) or "" if rows else ""
+    texts = {m[1]: m[2] for m in re.finditer(r"^(\S+):\n((?:[ \t].*\n?)*)", policy, re.MULTILINE)}
     for name, new, old in sorted(set(rows)):
-        after = (run("apt-cache", "policy", name) or "").split(f" {new} ", 1)
+        after = texts.get(name, "").split(f" {new} ", 1)
         first = re.search(r"\n\s+-?\d+ (\S+://\S+) ", after[1]) if len(after) == 2 else None
         if first and first[1] not in own:
             out.append((name, old, new))

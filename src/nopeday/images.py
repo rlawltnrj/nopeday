@@ -21,13 +21,13 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import IO, Any
 
-from . import fresh, judge, machine
+from . import fresh, judge, machine, packages
 from .lang import t
 from .machine import Installed, Inventory
 from .net import Client
 from .packages import Copy
 
-FORMAT = 1
+FORMAT = 2
 MAX_FILE = 200_000_000
 MAX_TOTAL = 3_000_000_000
 LONGEST = 600
@@ -36,7 +36,7 @@ SYSTEM = {"etc/os-release", "usr/lib/os-release", "var/lib/dpkg/status", "lib/ap
 WANTED = re.compile("|".join(fnmatch.translate(p) for p in (
     "var/lib/dpkg/status.d/*", "*node_modules/*/package.json", "*.dist-info/METADATA", "*.egg-info/PKG-INFO",
     "*.egg-info", "*/composer/installed.json", "*/specifications/*.gemspec", "*.jar", "*.war",
-    "*wp-includes/version.php", "*wp-content/plugins/*.php", "*wp-content/themes/*/style.css",
+    *packages.HEADERS, "*wp-includes/version.php", "*wp-content/plugins/*.php", "*wp-content/themes/*/style.css",
 )))  # fmt: skip
 
 
@@ -224,11 +224,11 @@ def _contents(files: dict[str, Path], work: Path) -> dict[str, Any]:
     status = "\n\n".join([_text(files, "var/lib/dpkg/status"),
                           *(p.read_text("utf-8", "replace") for n, p in sorted(files.items())
                             if n.startswith("var/lib/dpkg/status.d/") and not n.endswith(".md5sums"))])  # fmt: skip
-    packages = machine.apk_installed(apk) if apk else dpkg_status(status)
+    system = machine.apk_installed(apk) if apk else dpkg_status(status)
     return {
         "format": FORMAT,
         "system": machine.system(str(release)) if release else None,
-        "packages": {k: [dataclasses.asdict(e) for e in v] for k, v in packages.items()},
+        "packages": {k: [dataclasses.asdict(e) for e in v] for k, v in system.items()},
         "copies": copies,
         "complete": found.complete,
     }
@@ -264,10 +264,10 @@ def as_machine(image: Image, data: dict[str, Any]) -> judge.Machine:
     inventory = Inventory(roots=[image.name], complete=bool(data["complete"]))
     for ecosystem, name, path, root, version, repos in data["copies"]:
         inventory.add(Copy(ecosystem, name, path, root, version, set(repos)))
-    packages = {k: [Installed(**e) for e in v] for k, v in data["packages"].items()}
+    own = {k: [Installed(**e) for e in v] for k, v in data["packages"].items()}
     system = tuple(data["system"]) if data["system"] else None
-    m = judge.Machine(inventory, [], packages, system, "", image=image.name, in_use=image.in_use, exposed=image.exposed)
-    if not packages and not inventory.copies:
+    m = judge.Machine(inventory, [], own, system, "", image=image.name, in_use=image.in_use, exposed=image.exposed)
+    if not own and not inventory.copies:
         m.errors.append(t("no package list was found in it"))
     return m
 

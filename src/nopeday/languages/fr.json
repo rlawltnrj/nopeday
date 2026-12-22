@@ -151,5 +151,7 @@
  "the image {name} could not be read: {error}": "impossible de lire l'image {name} : {error}",
  "the fix is prepared but not released": "le correctif est prêt mais pas encore publié",
  "the fix was postponed": "le correctif a été reporté",
- "no fix is planned": "aucun correctif n'est prévu"
+ "no fix is planned": "aucun correctif n'est prévu",
+ "install a newer {name} from where this one came from": "installez une version plus récente de {name} depuis la même source",
+ "not fixed in the {series} series, only in {version}": "non corrigé dans la série {series}, seulement dans {version}"
 }

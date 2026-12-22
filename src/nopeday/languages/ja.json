@@ -151,5 +151,7 @@
  "the image {name} could not be read: {error}": "イメージ {name} を読み込めませんでした: {error}",
  "the fix is prepared but not released": "修正は準備済みですが、まだ公開されていません",
  "the fix was postponed": "修正は延期されました",
- "no fix is planned": "修正の予定はありません"
+ "no fix is planned": "修正の予定はありません",
+ "install a newer {name} from where this one came from": "この {name} の入手元から新しいバージョンをインストールしてください",
+ "not fixed in the {series} series, only in {version}": "{series} 系では修正されず、{version} でのみ修正"
 }

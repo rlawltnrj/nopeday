@@ -151,5 +151,7 @@
  "the image {name} could not be read: {error}": "未能读取镜像 {name}：{error}",
  "the fix is prepared but not released": "修复已准备好但尚未发布",
  "the fix was postponed": "修复已推迟",
- "no fix is planned": "没有修复计划"
+ "no fix is planned": "没有修复计划",
+ "install a newer {name} from where this one came from": "请从原来的来源安装更新的 {name}",
+ "not fixed in the {series} series, only in {version}": "{series} 系列中未修复，仅在 {version} 中修复"
 }

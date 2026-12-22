@@ -161,6 +161,8 @@ def match(
             seen.add(key)
             copies = inventory.copies[key]
             registry = str(product.get("collectionURL") or "")
+            if key[0] == "runtime":
+                continue  # "node" and "python" are too common as product names
             if registry and not _REGISTRY[key[0]].search(registry) and "github.com" not in registry:
                 continue  # it says itself that it is a package of another ecosystem
             named = bool(_REGISTRY[key[0]].search(registry)) or key[0] in _FULL_NAMES

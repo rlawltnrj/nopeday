@@ -434,3 +434,51 @@ def test_packages_module_never_raises(tmp_path):
     assert packages.composer(str(tmp_path / "installed.json")) == []
     assert packages.gem(str(tmp_path / "x.gemspec")) is None
     assert packages.java_archive(str(tmp_path / "missing.jar")) == []
+
+
+# --- Python, Node.js and PHP themselves
+
+
+def test_runtimes(tmp_path):
+    write(tmp_path / ".nvm/versions/node/v24.1.0/include/node/node_version.h",
+          "#define NODE_MAJOR_VERSION 24\n#define NODE_MINOR_VERSION 1\n#define NODE_PATCH_VERSION 0\n")  # fmt: skip
+    write(tmp_path / "py/include/python3.12/patchlevel.h", '#define PY_VERSION      "3.12.3+"\n')
+    write(tmp_path / "miniforge3/pkgs/python-3.1/include/python3.12/patchlevel.h", '#define PY_VERSION "3.12.1"\n')
+    write(tmp_path / "p/include/php/main/php_version.h", '#define PHP_VERSION "8.2.1"\n')
+    fixed = [{"introduced": "0"}, {"fixed": "22.9.0"}, {"introduced": "23.0.0"}, {"fixed": "24.2.0"}]
+    entries = [osv("BIT-node-2030-1111", "Bitnami", "node", fixed, [CVE]),
+               osv("BIT-python-2030-2222", "Bitnami", "python", [{"introduced": "0"}, {"fixed": "3.16.0"}], [OTHER]),
+               osv("BIT-nginx-2030-1", "Bitnami", "nginx", [{"introduced": "0"}])]  # fmt: skip
+    result, _ = scanned(tmp_path, {"Bitnami": zipped(*entries)})
+    found = {h.finding.what: (h.ids[0], h.finding.version, h.finding.target) for h in result.hits}
+    assert found == {"node": (CVE, "24.1.0", "24.2.0"), "python": (OTHER, "3.12.3", "")}
+    fixes = {h.finding.what: h.finding.fix for h in result.hits}
+    assert fixes["node"].startswith("nvm install 24 ") and not fixes["python"]
+
+
+def test_check_asks_for_the_runtime_a_record_names(tmp_path):
+    write(tmp_path / "n/include/node/node_version.h",
+          "#define NODE_MAJOR_VERSION 24\n#define NODE_MINOR_VERSION 1\n#define NODE_PATCH_VERSION 0\n")  # fmt: skip
+    pages = {"cveawg": {"cveMetadata": {}, "containers": {"cna": {"affected": [{"vendor": "nodejs", "product": "node"}]}}},
+             "BIT-node-2030-1111": osv("BIT-node-2030-1111", "Bitnami", "node", [{"introduced": "0"}, {"fixed": "24.2.0"}])}  # fmt: skip
+    running = machine.Process(3, "node", ["node", "x"], 0.0, str(tmp_path / "n/bin/node"), "/", [("0.0.0.0", 80)])
+    found = judge.judge(Collector(Fake(pages)).collect(CVE), box(tmp_path, [running], tracker=Tracker("now")))
+    assert (found.verdict, found.findings[0].sure) == (judge.ACT, True)
+
+
+def test_an_urgent_place_is_reported_once_with_one_command(capsys):
+    def hit(cve, name, target, exploited):
+        f = judge.Finding(name, f"/srv/a/node_modules/{name}", "1.0.0", "vulnerable", True, True, kind="npm", root="/srv/a",
+                          target=target, fix="yes")  # fmt: skip
+        return scan.Hit([cve], "t", "medium", "2020-01-01", exploited, f)
+
+    result = scan.Scan("2030-01-01")
+    result.hits = [
+        hit("CVE-1", "x", "1.0.1", "2030-01-01"),
+        hit("CVE-2", "x", "1.0.5", None),
+        hit("CVE-3", "y", "2.0.0", None),
+    ]
+    report.show_scan(result, result.hits, False, 8)
+    out = capsys.readouterr().out
+    assert out.count("/srv/a (npm)") == 1 and "npm audit fix" in out and "x 1.0.0 -> 1.0.5" in out
+    assert "A fix is waiting" not in out

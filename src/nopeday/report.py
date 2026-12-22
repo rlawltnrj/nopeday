@@ -268,8 +268,13 @@ def show_scan(result: Scan, hits: list[Hit], new_only: bool, limit: int) -> None
             t("{count} known vulnerabilities concern this machine; urgent places: {urgent}", count=count, urgent=urgent)
         )
     here = [h for h in hits if not h.finding.image]
+    # What is waiting in an urgent place is fixed by the same command, so it is said there and only once.
+    places = {_place(h) for h in here if h.tier == "urgent"}
     for tier, title in TITLES.items():
-        _tier(title, tier, [h for h in here if h.tier == tier], limit)
+        found = [h for h in here if h.tier == tier and (tier != "fixable" or _place(h) not in places)]
+        if tier == "urgent":
+            found += [h for h in here if h.tier == "fixable" and _place(h) in places]
+        _tier(title, tier, found, limit)
     if result.images:
         _images(result, [h for h in hits if h.finding.image], limit)
     say()

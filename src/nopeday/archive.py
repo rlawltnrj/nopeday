@@ -17,15 +17,15 @@ from pathlib import Path
 from typing import Any
 
 from .net import Client, SourceError
-from .record import norm
+from .record import RUNTIMES, norm
 
 URL = "https://storage.googleapis.com/osv-vulnerabilities/{}/all.zip"
 FILES = {"npm": "npm", "pypi": "PyPI", "composer": "Packagist", "maven": "Maven", "rubygems": "RubyGems",
-         "wordpress": "WordPress"}  # fmt: skip
+         "wordpress": "WordPress", "runtime": "Bitnami"}  # fmt: skip
 MAX_AGE = 3 * 86400  # newer vulnerabilities are read from the daily lists
 MAX_ZIP = 1_500_000_000
 MAX_ENTRY = 20_000_000
-FORMAT = 2
+FORMAT = 3
 
 
 def _slim(data: dict[str, Any]) -> Iterator[tuple[str, dict[str, Any]]]:
@@ -36,7 +36,7 @@ def _slim(data: dict[str, Any]) -> Iterator[tuple[str, dict[str, Any]]]:
     for a in data.get("affected") or []:
         package = a.get("package") or {}
         ecosystem, name = str(package.get("ecosystem") or ""), str(package.get("name") or "")
-        if not name:
+        if not name or ecosystem == "Bitnami" and name not in RUNTIMES:
             continue
         ranges = [{"type": r["type"], "events": r["events"]} for r in a.get("ranges") or []
                   if r.get("type") in ("SEMVER", "ECOSYSTEM") and r.get("events")]  # fmt: skip
