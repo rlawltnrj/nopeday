@@ -221,7 +221,12 @@ def kernel_status(release: str, affected: list[dict]) -> str | None:
     now = kernel_numbers(release)
     answers = set()
     for product in affected:
-        entries = [v for v in product.get("versions") or [] if v.get("versionType") != "git"]
+        listed = product.get("versions")
+        entries = (
+            [v for v in listed if isinstance(v, dict) and v.get("versionType") != "git"]
+            if isinstance(listed, list)
+            else []
+        )
         if not entries:
             continue
         status = product.get("defaultStatus", "unknown")

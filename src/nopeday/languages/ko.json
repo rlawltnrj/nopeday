@@ -181,5 +181,6 @@
  "the name and the version fit, but nothing confirms that it is the same project": "이름과 버전은 맞지만, 같은 프로젝트인지 확인할 근거가 없습니다",
  "update it by hand: the name of its folder has characters that cannot be shown": "직접 업데이트하세요. 폴더 이름에 표시할 수 없는 글자가 있어 명령을 만들지 않았습니다",
  "the distribution lists this for its package {source}; nobody says which other builds are affected": "배포판은 이 취약점을 자기 패키지 {source}에 있다고 합니다. 다른 곳에서 받은 것도 해당하는지는 어디에도 나와 있지 않습니다",
- "{distribution} lists {count} vulnerabilities for {name} that the list used for other builds does not have; ask about each with nopeday check: {names}": "{distribution}에는 {name} 취약점 {count}개가 더 올라 있는데, 다른 곳에서 받은 프로그램에 쓰는 목록에는 없습니다. 하나씩 nopeday check로 확인하세요: {names}"
+ "{distribution} lists {count} vulnerabilities for {name} that the list used for other builds does not have; ask about each with nopeday check: {names}": "{distribution}에는 {name} 취약점 {count}개가 더 올라 있는데, 다른 곳에서 받은 프로그램에 쓰는 목록에는 없습니다. 하나씩 nopeday check로 확인하세요: {names}",
+ "{id} could not be compared, because its data is damaged ({error})": "{id}: 공개된 자료가 깨져 있어 비교하지 못했습니다 ({error})"
 }

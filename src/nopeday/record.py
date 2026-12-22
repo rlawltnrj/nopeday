@@ -113,8 +113,9 @@ def ranges(product: dict[str, Any]) -> tuple[list[list[Constraint]], bool]:
     """(affected ranges, whether every entry could be read)."""
     out: list[list[Constraint]] = []
     clear = True
-    for v in product.get("versions") or []:
-        if not isinstance(v, dict) or v.get("status", "affected") != "affected":
+    versions = _list(product.get("versions"))
+    for v in versions:
+        if v.get("status", "affected") != "affected":
             continue
         start = str(v.get("version") or "").strip()
         end = next(
@@ -137,7 +138,7 @@ def ranges(product: dict[str, Any]) -> tuple[list[list[Constraint]], bool]:
             clear = False
     if product.get("defaultStatus") == "affected":
         # Everything is affected except what is listed. "From 2.0 on it is fixed" can be read; more than that is not tried.
-        safe = [v for v in product.get("versions") or [] if isinstance(v, dict) and v.get("status") == "unaffected"]
+        safe = [v for v in versions if v.get("status") == "unaffected"]
         start = str(safe[0].get("version") or "") if len(safe) == 1 else ""
         if start[:1].isdigit() and "*" in (safe[0].get("lessThan"), safe[0].get("lessThanOrEqual")):
             out.append([("<", start)])

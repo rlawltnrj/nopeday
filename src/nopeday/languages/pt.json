@@ -181,5 +181,6 @@
  "the name and the version fit, but nothing confirms that it is the same project": "o nome e a versão coincidem, mas nada confirma que seja o mesmo projeto",
  "update it by hand: the name of its folder has characters that cannot be shown": "atualize à mão: o nome da pasta tem caracteres que não podem ser mostrados",
  "the distribution lists this for its package {source}; nobody says which other builds are affected": "a distribuição indica isto para o seu pacote {source}; ninguém diz quais outras compilações são afetadas",
- "{distribution} lists {count} vulnerabilities for {name} that the list used for other builds does not have; ask about each with nopeday check: {names}": "{distribution} lista {count} vulnerabilidades de {name} que não estão na lista usada para outras compilações; consulte cada uma com nopeday check: {names}"
+ "{distribution} lists {count} vulnerabilities for {name} that the list used for other builds does not have; ask about each with nopeday check: {names}": "{distribution} lista {count} vulnerabilidades de {name} que não estão na lista usada para outras compilações; consulte cada uma com nopeday check: {names}",
+ "{id} could not be compared, because its data is damaged ({error})": "não foi possível comparar {id}, porque seus dados estão danificados ({error})"
 }

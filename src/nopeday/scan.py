@@ -6,12 +6,13 @@ It downloads the same public lists as everybody else and compares them here. Wha
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import datetime as dt
 import json
 import os
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -106,6 +107,16 @@ def _record(entries: list[dict[str, Any]], reader: Collector) -> tuple[Record, l
     return record, ids if record.cve else [entries[0]["id"], *(i for i in ids if i != entries[0]["id"])]
 
 
+@contextlib.contextmanager
+def _one(scan: Scan, ident: str) -> Iterator[None]:
+    """One odd entry costs only itself, and is named."""
+    try:
+        yield
+    except Exception as exc:
+        scan.gaps.append(t("{id} could not be compared, because its data is damaged ({error})",
+                           id=ident, error=type(exc).__name__))  # fmt: skip
+
+
 def _judge_record(
     record: Record, ids: list[str], machines: list[judge.Machine], kev: dict[str, dict], scan: Scan
 ) -> None:
@@ -163,10 +174,11 @@ def _known(client: Client, machines: list[judge.Machine], kev: dict[str, dict], 
     for found in lists:
         for entries in found.values():
             for group in archive.merged(entries):
-                record, ids = _record(group, reader)
-                scan.listed.update(ids)
                 count += 1
-                _judge_record(record, ids, machines, kev, scan)
+                with _one(scan, str(group[0].get("id"))):
+                    record, ids = _record(group, reader)
+                    scan.listed.update(ids)
+                    _judge_record(record, ids, machines, kev, scan)
     scan.examined[t("known vulnerabilities of packages found here")] = count
     return read
 
@@ -224,11 +236,12 @@ def _new_advisories(
         ids = [i for i in (record.cve, record.id) if i]
         if scan.listed & set(ids):
             continue
-        reader._github(record, advisory, "GitHub advisory")
-        reader._runtimes(record)
-        record.published = str(advisory.get("published_at") or "")[:10]
-        scan.listed.update(ids)
-        _judge_record(record, ids, machines, kev, scan)
+        with _one(scan, record.id):
+            reader._github(record, advisory, "GitHub advisory")
+            reader._runtimes(record)
+            record.published = str(advisory.get("published_at") or "")[:10]
+            _judge_record(record, ids, machines, kev, scan)
+            scan.listed.update(ids)
 
 
 def _new_records(
@@ -266,16 +279,17 @@ def _new_records(
         for cve, record in scan.records.items():
             if cve in scan.listed:
                 continue
-            for component, copies, relation in fresh.match(record, names, m.inventory):
-                if relation == fresh.OTHER:
-                    scan.same_name.append(f"{cve} {component.name}")
-                    continue
-                for copy in copies:
-                    f = judge.judge_fresh(copy, component, relation, m)
-                    if f and f.state in ("vulnerable", "unknown"):
-                        title = record["title"] or record["text"][:140]
-                        scan.hits.append(Hit([cve], title, record["severity"], record["published"], _added(kev, [cve]),
-                                             f, record["workarounds"], owner=copy.owner))  # fmt: skip
+            with _one(scan, cve):
+                for component, copies, relation in fresh.match(record, names, m.inventory):
+                    if relation == fresh.OTHER:
+                        scan.same_name.append(f"{cve} {component.name}")
+                        continue
+                    for copy in copies:
+                        f = judge.judge_fresh(copy, component, relation, m)
+                        if f and f.state in ("vulnerable", "unknown"):
+                            title = record["title"] or record["text"][:140]
+                            scan.hits.append(Hit([cve], title, record["severity"], record["published"],
+                                                 _added(kev, [cve]), f, record["workarounds"], owner=copy.owner))  # fmt: skip
     scan.examined[t("new CVE records since {date}", date=min([*days, first]))] = len(scan.records)
 
 

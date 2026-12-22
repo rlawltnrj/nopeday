@@ -897,3 +897,17 @@ def test_the_own_range_of_a_cve_goes_by_the_package_address():
     record = Record(CVE, raw={"affected": [product("demo", "4.6.7"), product("other", "7.6.6")]})
     assert nopeday.record._own_ranges(record, Component("pypi", "demo")) == [[("<", "4.6.7")]]
     assert nopeday.record._own_ranges(record, Component("pypi", "other")) == [[("<", "7.6.6")]]
+
+
+def test_one_damaged_record_costs_only_itself(tmp_path, monkeypatch):
+    folder = install_npm(tmp_path, "demo", "1.1.0")
+    (folder / "package.json").write_text('{"name": "demo", "version": "1.1.0", "repository": "acme/demo"}')
+    good = cve_record() | {"id": CVE, "title": "Bad", "text": "x", "severity": "high", "published": "2030-01-02", "workarounds": []}
+    client = Fake({})
+    client.cache = tmp_path / "cache"
+    client.keep(fresh.kept(client, dt.date(2030, 1, 2)), json.dumps([good | {"id": "CVE-2030-9", "references": 5}, good]).encode())
+    result = scan.scan(client, box(tmp_path, tracker=Tracker("now")), 7, today=TODAY)
+    assert [h.ids for h in result.hits] == [[CVE]] and any("CVE-2030-9" in g for g in result.gaps)
+    for odd in (5, "x", {"a": 1}, [None, 3]):
+        assert nopeday.record.ranges({"versions": odd, "defaultStatus": "affected"}) == ([], False)
+        assert versions.kernel_status("6.8.0", [{"versions": odd}]) is None
