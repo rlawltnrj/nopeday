@@ -10,6 +10,8 @@ command, a short list in plain words, and what to type next. It is free and alwa
 
 The name: a 0-day should be a nope-day.
 
+An example:
+
 ```console
 $ nopeday scan
 212 known vulnerabilities concern this machine; urgent places: 1
@@ -110,7 +112,7 @@ Measured on 2026-12-23, on one Ubuntu 24.04 machine (WSL) with about 2,100 disti
 | Whole scan against a key built from the OSV archives with separate code | all 2,734 pairs of CVE and npm or Python package found. 279 more came from new CVE records that OSV did not have |
 | 60 npm and Python CVEs not used in development | 59 exact, 0 wrongly called safe, 1 false alarm; after fixing it, 60 of 60 new ones exact |
 | 24 random Ubuntu CVEs against `pro fix --dry-run` | agrees on all 22 that `pro fix` answered |
-| 10 container images against Grype, vulnerabilities with a fix | everything Grype found, except 5 in Python itself whose entries our source had withdrawn. nopeday listed 27 more, not all checked by hand |
+| 10 container images against Grype, vulnerabilities with a fix | everything Grype found, except 5 in Python itself whose entries our source had withdrawn. 24 more: 19 published in the last two weeks that Grype did not have yet, and 5 in Python itself, of which at least 1 is a false alarm |
 | Order of 8,914 pairs of Debian versions against `dpkg` | the same |
 
 Is it better than just asking an AI? For one CVE, hardly. Claude Code answered 13 new questions about this machine with
