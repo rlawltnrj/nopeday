@@ -47,7 +47,8 @@ muestra cada petición.
 ## Precisión y límites
 
 Las mediciones, lo que aún no se ha medido y lo que no se revisa están en el
-[README en inglés](../README.md#how-well-does-it-work). "No encontrado" no significa seguro, sino que no apareció nada
+[README en inglés](../README.md#how-well-does-it-work). La lista pública de vulnerabilidades de
+plugins de WordPress empieza en 2022; los plugins más antiguos se nombran aparte. "No encontrado" no significa seguro, sino que no apareció nada
 conocido en los lugares revisados.
 
 Licencia: Apache-2.0
