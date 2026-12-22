@@ -17,6 +17,7 @@ import time
 import urllib.error
 import urllib.request
 import zlib
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -74,6 +75,7 @@ class Client:
         self.cache = cache or base / "nopeday"
         self.token = token
         self.timeout = timeout
+        self.progress: Callable[[str], None] = lambda text: None  # shown to somebody who waits
         self.log: list[str] = []
         self._opener = urllib.request.build_opener(_SameHosts(self.log))
 

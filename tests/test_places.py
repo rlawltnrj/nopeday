@@ -122,9 +122,15 @@ def test_a_jar_without_notes_needs_the_groups_classes(tmp_path, group, state):
 
 
 def test_conda_downloads_are_not_installed(tmp_path):
-    (tmp_path / "miniforge3/pkgs/demo-1.0-py312_0/lib/python3.12/site-packages/demo-1.0.dist-info").mkdir(parents=True)
+    package = json.dumps({"name": "web", "version": "1.0.0"})
+    for store in ("demo-1.0-py312_0", "https/conda.anaconda.org/conda-forge/linux-64/demo-1.0-py312_0"):
+        write(tmp_path / "miniforge3/pkgs" / store / "info/index.json", "{}")
+        (tmp_path / "miniforge3/pkgs" / store / "lib/python3.12/site-packages/demo-1.0.dist-info").mkdir(parents=True)
+        write(tmp_path / "miniforge3/pkgs" / store / "lib/node_modules/web/package.json", package)
     (tmp_path / "miniforge3/lib/python3.12/site-packages/demo-1.0.dist-info").mkdir(parents=True)
-    assert len(machine.inventory([str(tmp_path)]).copies["pypi", "demo"]) == 1
+    write(tmp_path / "work/pkgs/shop/node_modules/web/package.json", package)  # a project in a folder of that name
+    copies = machine.inventory([str(tmp_path)]).copies
+    assert len(copies["pypi", "demo"]) == 1 and [c.root for c in copies["npm", "web"]] == [f"{tmp_path}/work/pkgs/shop"]
 
 
 def test_a_php_site_is_served_by_the_web_server():
@@ -444,6 +450,7 @@ def test_runtimes(tmp_path):
     write(tmp_path / ".nvm/versions/node/v24.1.0/include/node/node_version.h",
           "#define NODE_MAJOR_VERSION 24\n#define NODE_MINOR_VERSION 1\n#define NODE_PATCH_VERSION 0\n")  # fmt: skip
     write(tmp_path / "py/include/python3.12/patchlevel.h", '#define PY_VERSION      "3.12.3+"\n')
+    write(tmp_path / "miniforge3/pkgs/python-3.1/info/index.json", "{}")
     write(tmp_path / "miniforge3/pkgs/python-3.1/include/python3.12/patchlevel.h", '#define PY_VERSION "3.12.1"\n')
     write(tmp_path / "p/include/php/main/php_version.h", '#define PHP_VERSION "8.2.1"\n')
     fixed = [{"introduced": "0"}, {"fixed": "22.9.0"}, {"introduced": "23.0.0"}, {"fixed": "24.2.0"}]

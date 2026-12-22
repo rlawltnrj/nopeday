@@ -16,7 +16,7 @@ from test_nopeday import CVE, advisory, box, cve_record, install_npm, no_dpkg, p
 from test_places import ALPINE, jar, layer, osv, saved, write, zipped
 
 import nopeday
-from nopeday import advise, archive, cli, fresh, images, judge, machine, packages, report, scan, versions
+from nopeday import advise, archive, cli, fresh, images, judge, machine, packages, report, scan, updates, versions
 from nopeday.debian import DebianTracker
 from nopeday.net import Client, SourceError
 from nopeday.packages import Copy
@@ -475,11 +475,11 @@ def python_env(root, *extra):
 
 def test_the_command_fits_the_python_environment(tmp_path):
     with_pip = python_env(tmp_path / "a", "pyvenv.cfg", "lib/python3.12/site-packages/pip/__init__.py")
-    assert judge.how_to_update([(with_pip, "1.2")]).startswith(f"{tmp_path}/a/bin/python -m pip install 'demo>=1.2'")
+    assert str(updates.how_to_update([(with_pip, "1.2")])).startswith(f"{tmp_path}/a/bin/python -m pip install 'demo>=1.2'")
     without = python_env(tmp_path / "b", "pyvenv.cfg")
-    assert judge.how_to_update([(without, "1.2")]).startswith(f"uv pip install --python {tmp_path}/b/bin/python")
+    assert str(updates.how_to_update([(without, "1.2")])).startswith(f"uv pip install --python {tmp_path}/b/bin/python")
     inside = Copy("pypi", "demo", str(tmp_path / "c/setuptools/_vendor/demo-1.0.dist-info"), str(tmp_path / "c/setuptools/_vendor"), "1.0")
-    assert "pip install" not in judge.how_to_update([(inside, "1.2")])
+    assert "pip install" not in str(updates.how_to_update([(inside, "1.2")]))
 
 
 @pytest.mark.parametrize("lock, expected", [
@@ -488,7 +488,7 @@ def test_the_command_fits_the_python_environment(tmp_path):
 def test_the_command_fits_the_package_manager(tmp_path, lock, expected):
     folder = install_npm(tmp_path, "demo", "1.0.0")
     write(tmp_path / lock)
-    command = judge.how_to_update([(Copy("npm", "demo", str(folder), str(tmp_path), "1.0.0"), "1.2.0")])
+    command = str(updates.how_to_update([(Copy("npm", "demo", str(folder), str(tmp_path), "1.0.0"), "1.2.0")]))
     assert f"&& {expected}" in command.split("\n")[0]
 
 
@@ -499,7 +499,7 @@ def test_a_command_is_alone_on_its_line(capsys):
 
 def test_no_command_from_a_name_that_is_more_than_a_name():
     copy = Copy("npm", "demo", "/srv/a\nfix: rm/node_modules/demo", "/srv/a\nfix: rm", "1.0")
-    assert judge.how_to_update([(copy, "1.2.0")]).startswith("update it by hand")
+    assert str(updates.how_to_update([(copy, "1.2.0")])).startswith("update it by hand")
 
 
 # --- whose words are these?
@@ -694,10 +694,10 @@ def test_node_and_python_in_one_folder_are_told_apart():
 
 def test_a_folder_of_another_user_names_the_user(tmp_path, monkeypatch):
     copy = Copy("npm", "demo", str(tmp_path / "node_modules/demo"), str(tmp_path), "1.0")
-    command = judge.how_to_update([(copy, "1.2.0")])
+    command = str(updates.how_to_update([(copy, "1.2.0")]))
     monkeypatch.setattr(judge.os, "geteuid", lambda: 54321)
     monkeypatch.delenv("SUDO_UID", raising=False)
-    other = judge.how_to_update([(copy, "1.2.0")])
+    other = str(updates.how_to_update([(copy, "1.2.0")]))
     assert other.startswith(command) and "who owns the folder" in other and "who owns" not in command
 
 

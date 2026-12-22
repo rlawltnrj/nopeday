@@ -12,6 +12,7 @@ from importlib import resources
 LANGUAGES = {"en": "English", "ko": "한국어", "ja": "日本語", "zh": "简体中文", "es": "Español", "fr": "Français",
              "de": "Deutsch", "pt": "Português"}  # fmt: skip
 _catalog: dict[str, str] = {}
+_CODE = "\0code"
 
 
 _HIDDEN = "\u202a\u202b\u202d\u202e\u2066\u2067\u2068"  # they change the order in which text is shown
@@ -38,9 +39,13 @@ def load(language: str) -> dict[str, str]:
     return json.loads(resources.files("nopeday").joinpath(f"languages/{language}.json").read_text(encoding="utf-8"))
 
 
-def use(language: str) -> None:
+def use(code: str) -> None:
     _catalog.clear()
-    _catalog.update(load(language))
+    _catalog.update(load(code) | {_CODE: code})
+
+
+def language() -> str:
+    return _catalog.get(_CODE, "en")
 
 
 def _known(value: str | None) -> str | None:

@@ -7,7 +7,7 @@ import zipfile
 import pytest
 from conftest import Fake
 
-from nopeday import advise, cli, fresh, judge, machine, report, scan, schedule
+from nopeday import advise, cli, fresh, judge, machine, report, scan, schedule, updates
 from nopeday.net import Client, SourceError
 from nopeday.packages import Copy
 from nopeday.record import Collector, Component, Record, Text, workaround_section
@@ -402,7 +402,7 @@ def test_scan_judges_the_running_kernel_only(no_dpkg):
     m = box(None, packages=kernels(), tracker=t, kernel="6.8.0-1-generic")
     result = scan.scan(Fake({"advisories": []}), m, 7, today=dt.date(2030, 1, 3))
     assert [(h.finding.kind, h.finding.running, h.finding.version) for h in result.hits] == [("kernel", True, "1.0-1")]
-    assert "reboot" in result.hits[0].finding.fix and any("not running" in n for n in result.notes)
+    assert "reboot" in result.hits[0].finding.fix and any("not running" in n for n in result.remarks)
     record = Collector(Fake({}), t).collect(CVE)
     assert [f.verdict for f in judge.judge(record, m).findings] == [judge.ACT]
 
@@ -432,14 +432,14 @@ def test_scan_names_packages_it_cannot_judge(no_dpkg):
     ("npm", "/srv/a b", "node_modules/demo", "cd '/srv/a b' && npm install demo@1.2.0")])  # fmt: skip
 def test_update_commands(eco, root, inside, expected):
     copy = Copy(eco, "demo", f"{root}/{inside}", root, "1.0")
-    assert judge.how_to_update([(copy, "1.2.0")]).startswith(expected)
+    assert str(updates.how_to_update([(copy, "1.2.0")])).startswith(expected)
 
 
 def test_one_command_for_a_whole_project():
     copies = [(Copy("npm", n, f"/srv/a/node_modules/{n}", "/srv/a", "1.0"), "2.0") for n in ("x", "y")]
-    assert judge.how_to_update(copies) == "cd /srv/a && npm audit fix\n(needs x 2.0, y 2.0 or later)"
+    assert str(updates.how_to_update(copies)) == "cd /srv/a && npm audit fix\n(needs x 2.0, y 2.0 or later)"
     site = [(Copy("wordpress", n, "/p", "/var/www", "1.0"), "2.0") for n in ("plugin/a", "plugin/b", "theme/c")]
-    assert judge.how_to_update(site).startswith(
+    assert str(updates.how_to_update(site)).startswith(
         "wp plugin update a b --path=/var/www && wp theme update c --path=/var/www"
     )
 

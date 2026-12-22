@@ -6,15 +6,14 @@ import dataclasses
 import datetime as dt
 import functools
 import os
-import pwd
 import re
 import shlex
 import shutil
 from collections.abc import Collection
 from dataclasses import dataclass, field
 
-from . import fresh, machine, trackers
-from .lang import t, visible
+from . import fresh, machine, trackers, updates
+from .lang import t
 from .machine import Installed, Inventory, Process, is_local
 from .packages import Copy
 from .record import ON_DISK, Component, Record
@@ -121,7 +120,6 @@ RUNTIMES = {
     "php": r"(?:ls)?php",
     "rubygems": r"(?:ruby|puma|unicorn|passenger|rails|bundle)",
 }
-KERNEL_FIX = "sudo apt update && sudo apt full-upgrade"
 
 
 def _network(procs: list[Process]) -> bool | None:
@@ -240,147 +238,6 @@ def shown(target: str) -> str:
     return t("newer than {version}", version=target[1:]) if target.startswith(">") else target
 
 
-def series(name: str, version: str) -> str:
-    """The part of a version that an update keeps: 3.12 for Python, 24 for Node.js."""
-    return ".".join(version.split(".")[: 1 if name == "node" else 2])
-
-
-_ENV = re.compile(r".*/lib(?:64)?/python(\d+\.\d+)t?/(?:site|dist)-packages")
-
-
-_COMMAND = re.compile(r"/|(?:cd|conda|gem|npm|nvm|pipx|uv|wp) ")  # one that acts for the user who runs it
-
-
-def how_to_update(items: list[tuple[Copy, str]]) -> str:
-    """
-    The command of whatever manages these copies, which share one project or environment. Changing files behind
-    a manager's back does not last.
-    """
-    root = items[0][0].root
-    if not all(visible(x) for c, v in items for ch in (c.root, c.path, c.name, v) for x in ch):
-        # Nobody should paste a name that was made to be more than a name.
-        return t("update it by hand: the name of its folder has characters that cannot be shown")
-    command = _command(items)
-    try:
-        owner = os.stat(root).st_uid
-        name = pwd.getpwuid(owner).pw_name
-    except (OSError, KeyError):
-        return command
-    if owner in (os.geteuid(), int(os.environ.get("SUDO_UID") or -1)) or not _COMMAND.match(command):
-        return command
-    return command + "\n" + t("(run it as the user {name}, who owns the folder)", name=name)
-
-
-def _command(items: list[tuple[Copy, str]]) -> str:
-    copy, target = items[0]
-    root, quote = copy.root, shlex.quote
-    wanted = {c.name.removeprefix("?:"): v for c, v in items}
-    listed = ", ".join(f"{n} {v}" for n, v in list(wanted.items())[:4]) + (", ..." if len(wanted) > 4 else "")
-    needs = "\n" + t("(needs {packages} or later)", packages=listed)  # on its own line: a command gets pasted
-    names = " ".join(quote(n) for n in wanted)
-    if found := re.search(r"/uv/tools/([^/]+)$", root):
-        return f"uv tool upgrade {quote(found[1])}{needs}"
-    if found := re.search(r"/pipx/venvs/([^/]+)$", root):
-        return f"pipx upgrade {quote(found[1])}{needs}"
-    if "/.cache/uv/" in root:
-        return t("a cached uvx environment: run the tool again as uvx <tool>@latest") + needs
-    if copy.ecosystem == "runtime":
-        kept = series(copy.name, target)
-        if root == "/usr":
-            return f"sudo apt update && sudo apt install nodejs{needs}"
-        if "/.nvm/" in root:
-            return f"nvm install {kept}{needs}"
-        if "/uv/python/" in root:
-            return f"uv python upgrade {kept}{needs}"
-        if os.path.isdir(os.path.join(root, "conda-meta")):
-            return f"conda update -p {quote(root)} {quote({'node': 'nodejs'}.get(copy.name, copy.name))}{needs}"
-        return t("install a newer {name} from where this one came from", name=copy.name) + needs
-    if copy.ecosystem == "pypi" and (found := re.search(r"/uv/python/cpython-(\d+\.\d+)", root)):
-        return f"uv python upgrade {found[1]}{needs}"  # what a Python of uv brings along
-    if copy.ecosystem == "wordpress":
-        kinds: dict[str, list[str]] = {}
-        for n in wanted:
-            kinds.setdefault(n.partition("/")[0], []).append(quote(n.partition("/")[2]))
-        parts = [f"wp {k} update {' '.join(v)}" if v[0] != "''" else "wp core update" for k, v in kinds.items()]
-        command = " && ".join(f"{p} --path={quote(root)}" for p in parts)
-        sure = [f"{n} {v}" for n, v in wanted.items() if not v.startswith(">")]
-        last = [f"{n} {v[1:]}" for n, v in wanted.items() if v.startswith(">")]
-        notes = [t("or in the WordPress dashboard under Updates")]
-        if sure:
-            notes.append(t("(needs {packages} or later)", packages=", ".join(sure[:4]) + (", ..." if sure[4:] else "")))
-        if last:
-            notes.append(t("(if there is nothing newer than {packages}, there is no fix yet: deactivate and delete it)",
-                           packages=", ".join(last[:4]) + (", ..." if last[4:] else "")))  # fmt: skip
-        return "\n".join([command, *notes])
-    if copy.ecosystem == "npm" and root.endswith("/lib"):
-        tops = {c.path.removeprefix(f"{root}/node_modules/").split("/node_modules/")[0]: (c, v) for c, v in items}
-        wants = [f"{top}@{v}" if top == c.name and len(items) == 1 else f"{top}@latest" for top, (c, v) in tops.items()]
-        return f"npm install -g --prefix {quote(os.path.dirname(root))} {' '.join(map(quote, wants))}"
-    if copy.ecosystem == "pypi" and os.path.isdir(os.path.join(root, "conda-meta")):
-        return f"conda update -p {quote(root)} {names}{needs}"
-    if owner := re.search(r"^/(?:home/[^/]+|root)/(\.(?!venv\b|local$)[^/]+(?:/[^/]+)?)", root):
-        return t("update the program that owns {folder}", folder=f"~/{owner[1]}") + needs
-    if copy.ecosystem == "maven":
-        return t("update the program that ships this file, or the dependency in its build") + needs
-    if copy.ecosystem == "composer":
-        return f"cd {quote(root)} && composer update {names} --with-dependencies{needs}"
-    if copy.ecosystem == "rubygems":
-        return f"gem update {names}\n" + t("or bundle update in the project") + needs
-    if copy.ecosystem == "pypi":
-        return _pip(copy, " ".join(quote(f"{n}>={v}") for n, v in wanted.items())) or (
-            t("update the program that owns {folder}", folder=root) + needs
-        )
-    command = _node(copy, target, names, len(wanted) > 1)
-    return f"cd {quote(root)} && {command}{'' if command.startswith('npm install') else needs}"
-
-
-def _pip(copy: Copy, wants: str) -> str:
-    """The pip of the environment itself. "" when the folder is not one, such as copies inside another package."""
-    root, quote = copy.root, shlex.quote
-    if not (inside := _ENV.match(copy.path)):
-        return ""
-    python = os.path.join(root, "bin", "python")
-    if os.path.exists(os.path.join(root, "pyvenv.cfg")):
-        if os.path.isdir(os.path.join(inside[0], "pip")):
-            return f"{quote(python)} -m pip install {wants}"
-        return f"uv pip install --python {quote(python)} {wants}"  # uv makes environments without pip
-    version = inside[1]
-    managed = os.path.exists(f"/usr/lib/python{version}/EXTERNALLY-MANAGED")
-    if os.path.exists(f"{python}{version}"):  # a Python of its own, for example in /usr/local
-        return f"{'' if os.access(root, os.W_OK) else 'sudo '}{quote(python + version)} -m pip install {wants}"
-    if not os.path.exists(f"/usr/bin/python{version}"):
-        return ""
-    # Installed with the system's pip beside the system's own packages, so it is updated the same way.
-    allow = " --break-system-packages" if managed else ""
-    if root.endswith("/.local"):
-        return f"/usr/bin/python{version} -m pip install --user{allow} {wants}"
-    return f"sudo /usr/bin/python{version} -m pip install{allow} {wants}" if root == "/usr/local" else ""
-
-
-def _node(copy: Copy, target: str, names: str, several: bool) -> str:
-    """The command of the manager that made this node_modules folder; another one would build it anew."""
-
-    def there(*files: str) -> bool:
-        return any(os.path.exists(os.path.join(copy.root, f)) for f in files)
-
-    if there("pnpm-lock.yaml", "node_modules/.pnpm", "node_modules/.modules.yaml"):
-        return "pnpm audit --fix && pnpm install"
-    if there("bun.lock", "bun.lockb"):
-        return f"bun update {names}"
-    if there(".yarnrc.yml", "node_modules/.yarn-state.yml"):
-        return f"yarn up -R {names}"
-    if there("yarn.lock", "node_modules/.yarn-integrity"):
-        return f"yarn upgrade {names}"
-    if several:
-        return "npm audit fix"
-    if copy.path.count("/node_modules/") > 1:
-        return f"npm ls {names}\n" + t("then update what brings it in")
-    folder = copy.path.split("/node_modules/", 1)[1]
-    return "npm install " + shlex.quote(
-        f"{folder}@{target}" if folder == copy.name else f"{folder}@npm:{copy.name}@{target}"
-    )
-
-
 # --- packages of a language --------------------------------------------------------------------------
 
 
@@ -416,12 +273,14 @@ def judge_copy(copy: Copy, component: Component, m: Machine) -> Finding | None:
         f.state, f.running, f.pids = "vulnerable", running, [p.pid for p in users]
         f.network = _network(users)
         f.target = _target(copy, component)
-        f.fix = how_to_update([(copy, f.target)]) if f.target else ""
+        f.fix = str(updates.how_to_update([(copy, f.target)])) if f.target else ""
         f.why = t("version is in the affected range")
-        if copy.ecosystem == "runtime" and series(copy.name, f.target) != series(copy.name, copy.version):
+        if copy.ecosystem == "runtime" and updates.series(copy.name, f.target) != updates.series(
+            copy.name, copy.version
+        ):
             if f.target:
                 f.why = t("not fixed in the {series} series, only in {version}",
-                          series=series(copy.name, copy.version), version=f.target)  # fmt: skip
+                          series=updates.series(copy.name, copy.version), version=f.target)  # fmt: skip
             f.fix = f.target = ""
         if m.image:
             _in_image(f, m)
@@ -446,7 +305,7 @@ def vulnerable(copy: Copy, target: str, m: Machine, why: str) -> Finding:
     """A copy that a source calls insecure by its version alone."""
     running, users = m.users_of(copy)
     f = Finding(copy.name, copy.path, copy.version or "?", "vulnerable", running, _network(users), why,
-                how_to_update([(copy, target)]) if target else "", [p.pid for p in users], copy.ecosystem, target,
+                str(updates.how_to_update([(copy, target)])) if target else "", [p.pid for p in users], copy.ecosystem, target,
                 sure=False, image=m.image, root=copy.root)  # fmt: skip
     if m.image:
         _in_image(f, m)
@@ -587,14 +446,9 @@ def _in_image(f: Finding, m: Machine) -> None:
     """An image is replaced, not repaired. Only the container is seen running, not each program in it."""
     f.running, f.sure, f.network = m.in_use, False, m.exposed if m.in_use else None
     if f.fix:
-        f.fix = image_fix(m.image)
+        f.fix = str(updates.image(m.image))
     if m.in_use:
         f.why += "; " + t("a container of this image is running")
-
-
-def image_fix(image: str) -> str:
-    note = t("(then recreate its containers; for an image you build yourself: docker build --pull)")
-    return f"docker pull {shlex.quote(image)}\n{note}"
 
 
 def judge_package(entry: Installed, status: Status | None, m: Machine, usage: bool = True) -> Finding:
@@ -646,7 +500,7 @@ def judge_kernel(record: Record, m: Machine, answers: dict[str, Status]) -> Find
     if entry:
         found = judge_package(entry, answers.get(entry.source), m, usage=False)
         f.state, f.why, f.target = found.state, f"{entry.source}: {found.why}", found.target
-        f.fix = KERNEL_FIX + "\n" + t("(then reboot)") if found.fix else ""
+        f.fix = updates.KERNEL_FIX + "\n" + t("(then reboot)") if found.fix else ""
         return f
     try:
         answer = kernel_status(m.kernel, record.kernel)

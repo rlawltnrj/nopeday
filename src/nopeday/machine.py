@@ -327,6 +327,9 @@ def inventory(roots: list[str], budget: float = 90) -> Inventory:
         for path in paths:
             if not _WANTED.fullmatch(path):
                 continue  # a link, looked at above
+            if packages.downloaded(path):
+                found.cached += 1
+                continue
             if path.endswith((".jar", ".war")):
                 archives.append(path)
             elif path.endswith("/package.json"):
@@ -407,7 +410,7 @@ def _add(found: Inventory, path: str) -> None:
             found.add(copy)
     elif m := _DIST.fullmatch(base):
         env = _ENV.fullmatch(folder)
-        if not env and "/.cache/" in folder or re.search(r"/pkgs/[^/]+/(?:lib/python|site-packages)", path):
+        if not env and "/.cache/" in folder:
             found.cached += 1  # a download cache; nothing imports from there
             return
         name = norm("pypi", m[1])

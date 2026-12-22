@@ -1,0 +1,281 @@
+"""How to update what was found: the commands of whatever manages it, for reading and for `nopeday fix`."""
+
+from __future__ import annotations
+
+import functools
+import os
+import pwd
+import re
+import shlex
+import shutil
+from dataclasses import dataclass, replace
+from pathlib import Path
+
+from .lang import t, visible
+from .packages import Copy
+from .record import norm
+
+KERNEL_FIX = "sudo apt update && sudo apt full-upgrade"
+
+
+@dataclass(frozen=True)
+class Update:
+    """`run` holds the arguments as they are, so that nobody has to take a shown command apart again."""
+
+    run: tuple[tuple[str, ...], ...] = ()  # one after the other; none: a person has to do it, as the first note says
+    notes: tuple[str, ...] = ()
+    folder: str = ""  # where they have to run
+    needs: str = ""  # the versions that have the fix
+    beside: bool = False  # the new version does not replace the old one
+
+    def command(self) -> str:
+        steps = [("cd", self.folder)] if self.folder else []
+        return " && ".join(shlex.join(a) for a in (*steps, *self.run))
+
+    def lines(self) -> list[str]:
+        """The command, or else what to do. Then what there is to know about it."""
+        return [*([self.command()] if self.run else []), *self.notes]
+
+    def __str__(self) -> str:
+        first, *notes = self.lines() or [""]
+        return "\n".join([first, *([self.needs] if self.needs else []), *notes])
+
+
+SYSTEM = {"apt": Update((("sudo", "apt", "update"), ("sudo", "apt", "upgrade"))),
+          "apk": Update((("apk", "update"), ("apk", "upgrade")))}  # fmt: skip
+
+
+def series(name: str, version: str) -> str:
+    """The part of a version that an update keeps: 3.12 for Python, 24 for Node.js."""
+    return ".".join(version.split(".")[: 1 if name == "node" else 2])
+
+
+def image(name: str) -> Update:
+    return Update((("docker", "pull", name),),
+                  (t("(then recreate its containers; for an image you build yourself: docker build --pull)"),))  # fmt: skip
+
+
+def how_to_update(items: list[tuple[Copy, str]]) -> Update:
+    """
+    The command of whatever manages these copies, which share one project or environment. Changing files behind
+    a manager's back does not last.
+    """
+    root = items[0][0].root
+    if not all(visible(x) for c, v in items for ch in (c.root, c.path, c.name, v) for x in ch):
+        # Nobody should paste a name that was made to be more than a name.
+        return Update(notes=(t("update it by hand: the name of its folder has characters that cannot be shown"),))
+    update = _update(items)
+    if update.run and update.run[0][0] != "sudo" and (name := other_owner(root)):
+        return replace(update, notes=(*update.notes, t("(run it as the user {name}, who owns the folder)", name=name)))
+    return update
+
+
+def other_owner(folder: str, really: bool = False) -> str:
+    """The user this folder belongs to, if that is somebody else. Under sudo, the person who typed it is not, or `really`."""
+    try:
+        owner = os.stat(folder).st_uid
+        me = {os.geteuid()} | (set() if really else {int(os.environ.get("SUDO_UID") or -1)})
+        return "" if owner in me else pwd.getpwuid(owner).pw_name
+    except (OSError, ValueError):
+        return ""
+    except KeyError:
+        return "?" if really else ""
+
+
+def _update(items: list[tuple[Copy, str]]) -> Update:
+    copy, target = items[0]
+    root = copy.root
+    wanted = {c.name.removeprefix("?:"): v for c, v in items}
+    listed = ", ".join(f"{n} {v}" for n, v in list(wanted.items())[:4]) + (", ..." if len(wanted) > 4 else "")
+    needs = t("(needs {packages} or later)", packages=listed)
+
+    def run(*command: str, notes: tuple[str, ...] = (), folder: str = "") -> Update:
+        return Update((command,), notes, folder, needs)
+
+    def by_hand(text: str) -> Update:
+        return Update((), (text,), "", needs)
+
+    if found := re.search(r"/uv/tools/([^/]+)$", root):
+        return run("uv", "tool", "upgrade", found[1])
+    if found := re.search(r"/pipx/venvs/([^/]+)$", root):
+        return run("pipx", "upgrade", found[1])
+    if "/.cache/uv/" in root:
+        return by_hand(t("a cached uvx environment: run the tool again as uvx <tool>@latest"))
+    if copy.ecosystem == "runtime":
+        kept = series(copy.name, target)
+        if root == "/usr":
+            return Update((("sudo", "apt", "update"), ("sudo", "apt", "install", "nodejs")), needs=needs)
+        if "/.nvm/" in root:
+            return replace(
+                run("nvm", "install", kept), notes=(stays(copy, f"nvm uninstall {copy.version}"),), beside=True
+            )
+        if "/uv/python/" in root:
+            return replace(
+                run("uv", "python", "upgrade", kept),
+                notes=(stays(copy, f"uv python uninstall {copy.version}"),),
+                beside=True,
+            )
+        if is_conda(root):
+            return run(_conda(root), "update", "-p", root, *("nodejs" if n == "node" else n for n in wanted))
+        return by_hand(t("install a newer {name} from where this one came from", name=copy.name))
+    if copy.ecosystem == "pypi" and (found := re.search(r"/uv/python/cpython-(\d+\.\d+)", root)):
+        return run("uv", "python", "upgrade", found[1])  # what a Python of uv brings along
+    if copy.ecosystem == "wordpress":
+        return _wordpress(root, wanted)
+    if copy.ecosystem == "npm" and root.endswith("/lib"):
+        tops = {c.path.removeprefix(f"{root}/node_modules/").split("/node_modules/")[0]: (c, v) for c, v in items}
+        wants = [f"{top}@{v}" if top == c.name and len(items) == 1 else f"{top}@latest" for top, (c, v) in tops.items()]
+        notes = (
+            (t("(if npm refuses because Node.js is too old: update Node.js, which brings a newer npm)"),)
+            if "npm" in tops
+            else ()
+        )
+        return Update((("npm", "install", "-g", "--prefix", os.path.dirname(root), *wants),), notes)
+    if copy.ecosystem == "pypi" and is_conda(root):
+        return replace(_in_conda(root, items), needs=needs)
+    if owner := re.search(r"^/(?:home/[^/]+|root)/(\.(?!venv\b|local$)[^/]+(?:/[^/]+)?)", root):
+        return by_hand(t("update the program that owns {folder}", folder=f"~/{owner[1]}"))
+    if copy.ecosystem == "maven":
+        return by_hand(t("update the program that ships this file, or the dependency in its build"))
+    if copy.ecosystem == "composer":
+        return run("composer", "update", *wanted, "--with-dependencies", folder=root)
+    if copy.ecosystem == "rubygems":
+        return run("gem", "update", *wanted, notes=(t("or bundle update in the project"),))
+    if copy.ecosystem == "pypi":
+        command = _pip(copy, [f"{n}>={v}" for n, v in wanted.items()])
+        return run(*command) if command else by_hand(t("update the program that owns {folder}", folder=root))
+    update = _node(copy, target, list(wanted))
+    return replace(
+        update, folder=root, needs="" if update.run[0][:2] == ("npm", "install") else needs
+    )  # it is in there
+
+
+def stays(copy: Copy, command: str) -> str:
+    return t(
+        "(version {old} stays beside the new one. When nothing uses it any more: {command})",
+        old=copy.version,
+        command=command,
+    )
+
+
+def _wordpress(root: str, wanted: dict[str, str]) -> Update:
+    kinds: dict[str, list[str]] = {}
+    for n in wanted:
+        kinds.setdefault(n.partition("/")[0], []).append(n.partition("/")[2])
+    commands = [("wp", k, "update", *v, f"--path={root}") if v[0] else ("wp", "core", "update", f"--path={root}")
+                for k, v in kinds.items()]  # fmt: skip
+    sure = [f"{n} {v}" for n, v in wanted.items() if not v.startswith(">")]
+    last = [f"{n} {v[1:]}" for n, v in wanted.items() if v.startswith(">")]
+    notes = [t("or in the WordPress dashboard under Updates")]
+    if sure:
+        notes.append(t("(needs {packages} or later)", packages=", ".join(sure[:4]) + (", ..." if sure[4:] else "")))
+    if last:
+        notes.append(t("(if there is nothing newer than {packages}, there is no fix yet: deactivate and delete it)",
+                       packages=", ".join(last[:4]) + (", ..." if last[4:] else "")))  # fmt: skip
+    return Update(tuple(commands), tuple(notes))
+
+
+# --- Python --------------------------------------------------------------------------------------------
+
+_ENV = re.compile(r".*/lib(?:64)?/python(\d+\.\d+)t?/(?:site|dist)-packages")
+
+
+def _pip(copy: Copy, wants: list[str]) -> list[str]:
+    """The pip of the environment itself. [] when the folder is not one, such as copies inside another package."""
+    root = copy.root
+    if not (inside := _ENV.match(copy.path)):
+        return []
+    python = os.path.join(root, "bin", "python")
+    if os.path.exists(os.path.join(root, "pyvenv.cfg")):
+        if os.path.isdir(os.path.join(inside[0], "pip")):
+            return [python, "-m", "pip", "install", *wants]
+        return ["uv", "pip", "install", "--python", python, *wants]  # uv makes environments without pip
+    version = inside[1]
+    managed = os.path.exists(f"/usr/lib/python{version}/EXTERNALLY-MANAGED")
+    if os.path.exists(f"{python}{version}"):  # a Python of its own, for example in /usr/local
+        return [*([] if os.access(root, os.W_OK) else ["sudo"]), python + version, "-m", "pip", "install", *wants]
+    if not os.path.exists(f"/usr/bin/python{version}"):
+        return []
+    # Installed with the system's pip beside the system's own packages, so it is updated the same way.
+    allow = ["--break-system-packages"] if managed else []
+    if root.endswith("/.local"):
+        return [f"/usr/bin/python{version}", "-m", "pip", "install", "--user", *allow, *wants]
+    return ["sudo", f"/usr/bin/python{version}", "-m", "pip", "install", *allow, *wants] if root == "/usr/local" else []
+
+
+def is_conda(root: str) -> bool:
+    return os.path.isdir(os.path.join(root, "conda-meta"))
+
+
+def _conda(root: str) -> str:
+    """conda, unless this computer only has one of its relatives."""
+    names = ("conda", "mamba", "micromamba")
+    return next((n for n in names if find_conda(n, root)), "conda")
+
+
+def find_conda(name: str, root: str) -> str | None:
+    """In a terminal, conda is mostly a function of the shell; this is the program behind it."""
+    known = os.environ.get({"conda": "CONDA_EXE", "micromamba": "MAMBA_EXE"}.get(name, ""), "")
+    base = root.split("/envs/")[0]
+    places = [known if os.path.basename(known) == name else "", f"{base}/bin/{name}", f"{base}/condabin/{name}"]
+    return next((p for p in places if p and os.access(p, os.X_OK)), None) or shutil.which(name)
+
+
+@functools.cache
+def _conda_names(root: str) -> dict[tuple[str, str], str]:
+    """
+    (Python package, version) -> the conda package that put it there. conda has names of its own, such as brotli-python
+    for brotli, refuses names it does not know, and does not touch what pip put beside its packages.
+    """
+    out = {}
+    for file in sorted(Path(root, "conda-meta").glob("*.json")):
+        try:
+            text = file.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        for name, version in re.findall(r"-packages/([^/\"]+?)-([^-/\"]+)(?:-py[\d.]+)?\.(?:dist|egg)-info", text):
+            out[norm("pypi", name), version] = file.name.rsplit("-", 2)[0]
+    return out
+
+
+def _in_conda(root: str, items: list[tuple[Copy, str]]) -> Update:
+    theirs = _conda_names(root)
+    names, others = [], {}
+    for copy, target in items:
+        if found := theirs.get((copy.name, copy.version or "")):
+            names.append(found)
+        else:
+            others[copy.name] = f"{copy.name}>={target}"
+    commands = []
+    if names:
+        commands.append((_conda(root), "update", "-p", root, *dict.fromkeys(names)))
+    if others:
+        commands.append((os.path.join(root, "bin", "python"), "-m", "pip", "install", *others.values()))
+    return Update(tuple(commands))
+
+
+# --- Node.js -------------------------------------------------------------------------------------------
+
+
+def _node(copy: Copy, target: str, names: list[str]) -> Update:
+    """The command of the manager that made this node_modules folder; another one would build it anew."""
+
+    def there(*files: str) -> bool:
+        return any(os.path.exists(os.path.join(copy.root, f)) for f in files)
+
+    if there("pnpm-lock.yaml", "node_modules/.pnpm", "node_modules/.modules.yaml"):
+        return Update((("pnpm", "audit", "--fix"), ("pnpm", "install")))
+    if there("bun.lock", "bun.lockb"):
+        return Update((("bun", "update", *names),))
+    if there(".yarnrc.yml", "node_modules/.yarn-state.yml"):
+        return Update((("yarn", "up", "-R", *names),))
+    if there("yarn.lock", "node_modules/.yarn-integrity"):
+        return Update((("yarn", "upgrade", *names),))
+    if len(names) > 1:
+        return Update((("npm", "audit", "fix"),))
+    if copy.path.count("/node_modules/") > 1:
+        return Update((("npm", "ls", *names),), (t("then update what brings it in"),))
+    folder = copy.path.split("/node_modules/", 1)[1]
+    return Update(
+        (("npm", "install", f"{folder}@{target}" if folder == copy.name else f"{folder}@npm:{copy.name}@{target}"),)
+    )

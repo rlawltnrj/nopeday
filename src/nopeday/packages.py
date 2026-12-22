@@ -5,6 +5,7 @@ should have told more. Whoever calls it says so, because an unread list is not a
 
 from __future__ import annotations
 
+import functools
 import io
 import json
 import os
@@ -72,14 +73,28 @@ def composer(path: str) -> list[Copy]:
         raise Unreadable(path) from exc
 
 
+_UNPACKED = re.compile(r"(.*/pkgs/(?:https?/.+?/(?:noarch|(?:linux|osx|win)-[a-z0-9_]+)/)?[^/]+)/", re.DOTALL)
+
+
+@functools.cache
+def _is_download(folder: str) -> bool:
+    return os.path.exists(os.path.join(folder, "info", "index.json"))
+
+
+def downloaded(path: str) -> bool:
+    """In conda's store of unpacked downloads, from which environments are made. Nothing runs from there."""
+    m = _UNPACKED.match(path) if "/pkgs/" in path else None
+    return bool(m) and _is_download(m[1])
+
+
 HEADERS = ("*/include/python3*/patchlevel.h", "*/include/node/node_version.h", "*/php/main/php_version.h")
 
 
 def runtime(path: str) -> Copy | None:
     """Python, Node.js or PHP itself, installed without the system's package manager; its headers name the version."""
     text = _read(path)
-    if path.startswith("/usr/include/") or "/pkgs/" in path:
-        return None  # the system's own package, or a download
+    if path.startswith("/usr/include/"):
+        return None  # the system's own package
     if m := re.search(r'^#define PY_VERSION\s+"([\w.]+?)\+?"', text, re.MULTILINE):
         name, version = "python", m[1]
     elif m := re.search(r'^#define PHP_VERSION\s+"([\w.]+)', text, re.MULTILINE):

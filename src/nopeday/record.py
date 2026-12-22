@@ -75,6 +75,11 @@ class Record:
         return bool(self.texts or self.components or self.ubuntu)
 
 
+def spelled(ident: str) -> str:
+    """The way the sources write an ID."""
+    return ident.upper() if ident.upper().startswith("CVE") else "GHSA" + ident[4:].lower()
+
+
 def norm(ecosystem: str, name: str) -> str:
     if ecosystem == "pypi":
         return re.sub(r"[-_.]+", "-", name).lower()
@@ -377,7 +382,7 @@ class Collector:
     def collect(self, ident: str) -> Record:
         if not ID.fullmatch(ident):
             raise ValueError(f"{ident!r} is not a CVE or GHSA ID")
-        ident = ident.upper() if ident.upper().startswith("CVE") else "GHSA" + ident[4:].lower()
+        ident = spelled(ident)
         record = Record(ident, cve=ident if ident.startswith("CVE") else None)
         if not record.cve:
             data = self._get(record, f"https://api.github.com/advisories/{ident}")

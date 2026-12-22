@@ -23,7 +23,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import IO, Any
 
-from . import fresh, judge, machine, packages
+from . import fresh, judge, machine, packages, updates
 from .lang import t
 from .machine import Installed, Inventory
 from .net import Client
@@ -247,7 +247,7 @@ _HEADER = {"python": "python{series}*/patchlevel.h", "node": "node/node_version.
 def _owner(copy: Copy, tree: str, owners: dict[str, tuple[str, str]]) -> tuple[str, str] | None:
     """By a file and not by the folder: another program can put its files into a folder of the system."""
     if copy.ecosystem == "runtime":
-        header = _HEADER[copy.name].format(series=judge.series(copy.name, copy.version or ""))
+        header = _HEADER[copy.name].format(series=updates.series(copy.name, copy.version or ""))
         proof = glob.glob(os.path.join(glob.escape(copy.root), "include", header))
     else:
         proof = [copy.path.split("!/")[0], *(os.path.join(copy.path, p) for p in _PROOF.get(copy.ecosystem, ()))]

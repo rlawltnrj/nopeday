@@ -3,15 +3,14 @@
 from __future__ import annotations
 
 import textwrap
-from collections.abc import Callable
-from functools import cmp_to_key
 
-from . import judge
+from . import judge, updates
+from .fix import can_run
 from .lang import N, t, visible
 from .packages import Copy
+from .plan import SYSTEM, Step, groups, ids, packages, place, steps, target
 from .record import ON_DISK, Record
 from .scan import RANK, Hit, Scan
-from .versions import COMPARE, BadVersion
 
 HEAD = {
     judge.ACT: N("ACT NOW: an affected version is running"),
@@ -134,54 +133,27 @@ def _gaps(gaps: list[str]) -> None:
 # --- a scan ------------------------------------------------------------------------------------------
 
 
-def groups(hits: list[Hit], key: Callable[[Hit], object]) -> list[list[Hit]]:
-    out: dict[object, list[Hit]] = {}
-    for h in hits:
-        out.setdefault(key(h), []).append(h)
-    return list(out.values())
-
-
-def _place(h: Hit) -> object:
-    """What gets updated in one go: a project or environment, or one system package."""
-    f = h.finding
-    return (f.kind, f.root) if f.kind in ON_DISK else (f.kind, f.what, f.version)
-
-
-def _ids(items: list[Hit]) -> list[str]:
-    return list(dict.fromkeys(h.ids[0] for h in items))
-
-
-def _flags(items: list[Hit]) -> str:
+def flags(items: list[Hit]) -> str:
     worst = min((h.severity for h in items), key=lambda s: RANK.get(s, 9))
     used = [h.finding for h in items if h.finding.running]
     unclear = any(h.finding.running is None for h in items)
     running = t("running") if any(f.sure for f in used) else usage(used[0]).split(", ")[0] if used else ""
-    flags = [t("MALICIOUS PACKAGE") if any(h.malicious for h in items) else "", t(SEVERITY.get(worst, worst)),
+    parts = [t("MALICIOUS PACKAGE") if any(h.malicious for h in items) else "", t(SEVERITY.get(worst, worst)),
              t("exploited in the wild") if any(h.exploited for h in items) else "",
              running or (t("cannot tell whether it runs") if unclear else t("not seen running")),
              t("open to the network") if any(h.finding.network for h in items) else ""]  # fmt: skip
-    return ", ".join(f for f in flags if f)
-
-
-def target(items: list[Hit]) -> str:
-    """The version that fixes all of these, which share one package."""
-    wanted = [h.finding.target for h in items if h.finding.target]
-    try:
-        compare = COMPARE[items[0].finding.kind]
-        return max(
-            wanted, key=cmp_to_key(lambda a, b: compare(a.lstrip(">"), b.lstrip(">")) or (a > b) - (a < b)), default=""
-        )
-    except (BadVersion, KeyError):
-        return wanted[0]
+    return ", ".join(p for p in parts if p)
 
 
 def _project(items: list[Hit]) -> None:
     first = items[0].finding
-    parts = groups(items, lambda h: (h.finding.what, h.finding.version, h.finding.where))
-    ids = _ids(items)
+    parts = packages(items)
     if len(parts) > 1:
-        say(f"- {first.root} ({first.kind})  [{_flags(items)}]")
-        say(t("{packages} packages with {count} known vulnerabilities", packages=len(parts), count=len(ids)), "    ")
+        say(f"- {first.root} ({first.kind})  [{flags(items)}]")
+        say(
+            t("{packages} packages with {count} known vulnerabilities", packages=len(parts), count=len(ids(items))),
+            "    ",
+        )
     fixes = []
     for part in parts:
         f, wanted = part[0].finding, target(part)
@@ -192,17 +164,17 @@ def _project(items: list[Hit]) -> None:
         arrow = f" -> {judge.shown(wanted)}" if wanted else ""
         exploited = t("exploited in the wild") + ": " if any(h.exploited for h in part) else ""
         if len(parts) == 1:
-            say(f"- {f.what} {f.version}{arrow}  [{_flags(items)}]")
-            say(f"{exploited}{_few(_ids(part))}{': ' + part[0].title if part[0].title else ''}", "    ")
+            say(f"- {f.what} {f.version}{arrow}  [{flags(items)}]")
+            say(f"{exploited}{_few(ids(part))}{': ' + part[0].title if part[0].title else ''}", "    ")
             say(f.where, "    ")
         else:
-            say(f"{f.what} {f.version}{arrow}  {exploited}{_few(_ids(part), 2)}", "      ")
+            say(f"{f.what} {f.version}{arrow}  {exploited}{_few(ids(part), 2)}", "      ")
         if n == 3 and len(parts) > 4:
             say(t("... and {count} more", count=len(parts) - 4), "      ")
     odd = next((h for h in items if h.malicious), None)
     if odd:
         say_fix(odd.finding.fix, "    ")
-    if fixes and (command := judge.how_to_update(fixes)):
+    if fixes and (command := str(updates.how_to_update(fixes))):
         say_fix(command, "    ")
     elif first.state == "unknown":
         say(first.why, "    ")
@@ -214,8 +186,8 @@ def _project(items: list[Hit]) -> None:
 
 def _package(items: list[Hit]) -> None:
     f = next((h.finding for h in items if h.finding.fix), items[0].finding)
-    say(f"- {f.what} {f.version}{' -> ' + f.target if f.target else ''}  [{_flags(items)}]")
-    say(f"{_few(_ids(items))}{': ' + items[0].title if items[0].title else ''}", "    ")
+    say(f"- {f.what} {f.version}{' -> ' + f.target if f.target else ''}  [{flags(items)}]")
+    say(f"{_few(ids(items))}{': ' + items[0].title if items[0].title else ''}", "    ")
     say(f.where, "    ")
     if f.fix:
         say_fix(f.fix, "    ")
@@ -237,7 +209,7 @@ def _upgrade(finding: judge.Finding) -> str:
 
 
 def _tier(title: str, tier: str, found: list[Hit], limit: int) -> None:
-    blocks = groups(found, _place)
+    blocks = groups(found, place)
     if not blocks:
         return
     say(f"\n{t(title)} ({len(blocks)})")
@@ -271,20 +243,20 @@ def _images(result: Scan, hits: list[Hit], limit: int) -> None:
     say("\n" + t("Container images with known vulnerabilities") + f" ({len(names)})")
     for name in names[:limit]:
         items = found.get(name, [])
-        say(f"- {name}  [{_flags(items)}]" if items else f"- {name}")
-        packages = {h.finding.what for h in items if h.finding.kind in ON_DISK}
+        say(f"- {name}  [{flags(items)}]" if items else f"- {name}")
+        others = {h.finding.what for h in items if h.finding.kind in ON_DISK}
         say(t("{system} system packages with a waiting fix, {other} other packages with known vulnerabilities",
-              system=waiting.get(name, 0), other=len(packages)), "    ")  # fmt: skip
-        if known := _ids([h for h in items if h.exploited]):
+              system=waiting.get(name, 0), other=len(others)), "    ")  # fmt: skip
+        if known := ids([h for h in items if h.exploited]):
             say(t("exploited in the wild") + ": " + _few(known), "    ")
-        say_fix(judge.image_fix(name), "    ")
+        say_fix(str(updates.image(name)), "    ")
     if len(names) > limit:
         say("  " + t("... and {count} more; use --all", count=len(names) - limit))
 
 
-def show_scan(result: Scan, hits: list[Hit], new_only: bool, limit: int) -> None:
+def _count(result: Scan, hits: list[Hit], new_only: bool) -> None:
     count = len({h.ids[0] for h in hits}.union(*([] if new_only else (cves for _, cves in result.updates.values()))))
-    urgent = len(groups([h for h in hits if h.tier == "urgent"], lambda h: (h.finding.image, _place(h))))
+    urgent = len(groups([h for h in hits if h.tier == "urgent"], lambda h: (h.finding.image, place(h))))
     if new_only:
         say(t("{count} new vulnerabilities concern this machine since the last run; urgent places: {urgent}",
               count=count, urgent=urgent))  # fmt: skip
@@ -292,15 +264,124 @@ def show_scan(result: Scan, hits: list[Hit], new_only: bool, limit: int) -> None
         say(
             t("{count} known vulnerabilities concern this machine; urgent places: {urgent}", count=count, urgent=urgent)
         )
+
+
+def label(step: Step) -> str:
+    kind, where = step.key
+    if step.key == SYSTEM:
+        return t("system packages")
+    if kind == "image":
+        return t("container image {name}", name=where)
+    parts = packages(step.hits)
+    f = step.hits[0].finding
+    if len(parts) > 1:
+        return f"{where} ({kind})"
+    arrow = target(parts[0])
+    return f"{f.what} {f.version}{' -> ' + judge.shown(arrow) if arrow else ''}"
+
+
+def about(step: Step) -> list[str]:
+    """Which vulnerabilities, the exploited ones by name."""
+    count = len(step.counted)
+    known = [i for i in ids([h for h in step.hits if h.exploited]) if i in step.counted]
+    if step.key == SYSTEM:
+        names = list(dict.fromkeys(h.finding.what for h in step.hits if h.tier == "urgent"))
+        number = max(step.waiting, len({h.finding.what for h in step.hits}))
+        text = t("{packages} packages with {count} known vulnerabilities", packages=number, count=count)
+        out = [text, *([t("urgent among them: {names}", names=_few(names))] if names else [])]
+    elif len(parts := packages(step.hits)) > 1:
+        names = list(dict.fromkeys(p[0].finding.what for p in parts))
+        text = t("{packages} packages with {count} known vulnerabilities", packages=len(parts), count=count)
+        out = [f"{text}: {_few(names)}"]
+    elif step.hits:
+        title = step.hits[0].title
+        shown = _few([*known, *(i for i in ids(step.hits) if i not in known)], 3)
+        where = [step.hits[0].finding.where] if step.key[0] in ON_DISK else []
+        return [f"{shown}: {title}" if title else shown, *_npm(step), *where]
+    else:
+        out = [t("{count} known vulnerabilities", count=count)]
+    if known:
+        out.append(t("exploited in the wild") + ": " + _few(known))
+    return out + _npm(step)
+
+
+def _npm(step: Step) -> list[str]:
+    return [t("and {count} known vulnerabilities in the npm that came with it", count=step.npm)] if step.npm else []
+
+
+def show_update(step: Step) -> None:
+    first, *notes = step.update.lines()
+    say(t("fix: {command}", command=first), "   ")
+    for note in notes:
+        say(note, "     ")
+
+
+def show_steps(todo: list[Step], numbered: bool = True) -> None:
+    for n, step in enumerate(todo, 1):
+        mark = f"  [{flags(step.hits)}]" if step.hits else ""
+        say(f"{f'{n}. ' if numbered else '   '}{label(step)}{mark}")
+        for line in about(step):
+            say(line if len(line) < 160 else line[:157] + "...", "   ")
+        show_update(step)
+
+
+def show_first(result: Scan, hits: list[Hit], new_only: bool, limit: int = 5) -> None:
+    """The first screen: what to do first, and how much more there is."""
+    _count(result, hits, new_only)
+    todo = steps(result, hits)
+    if new_only:  # the waiting updates of the system are not new
+        todo = [s for s in todo if s.hits]
+    if todo:
+        say("\n" + t("What to do first"))
+        show_steps(todo[:limit])
+    rest = todo[limit:]
+    here = [h for h in hits if not h.finding.image]
+    more = [t("{count} more places are urgent", count=n) if (n := sum(s.urgent for s in rest)) else "",
+            t("a fix is waiting for {count} more places", count=n) if (n := sum(not s.urgent for s in rest)) else "",
+            *(f"{t(TITLES[tier])} ({n})" if (n := len(groups([h for h in here if h.tier == tier], place))) else ""
+              for tier in ("watch", "possible"))]  # fmt: skip
+    if any(more):
+        say("\n" + t("Also here"))
+        for text in filter(None, more):
+            say(f"- {text}")
+    notes = result.notes
+    if notes:
+        say()
+    for n in notes[:4]:
+        say(f"* {n}")
+    if len(notes) > 4:
+        say("  " + t("... and {count} more; use --all", count=len(notes) - 4))
+    gaps = list(dict.fromkeys(result.gaps + result.lasting))
+    few = gaps if not hits else gaps[:3]  # "0" must not be read as "all is well"
+    _gaps(few)
+    if len(gaps) > len(few):
+        say("  " + t("... and {count} more; use --all", count=len(gaps) - len(few)))
+    say()
+    if todo or any(more):
+        say(t("Everything in detail: {command}", command="nopeday scan --all"))
+    if any(can_run(s.update, s.root) for s in todo):
+        say(t("Update one after the other, with a question before each: {command}", command="nopeday fix"))
+    show_hidden(result)
+
+
+def show_hidden(result: Scan) -> None:
+    if result.hidden:
+        urgent = len(groups([h for h in result.hidden if h.tier == "urgent"], lambda h: (h.finding.image, place(h))))
+        say(t("Left out because you asked for it: {count} vulnerabilities, urgent places: {urgent} (list: {command})",
+              count=len(ids(result.hidden)), urgent=urgent, command="nopeday ignore"))  # fmt: skip
+
+
+def show_scan(result: Scan, hits: list[Hit], new_only: bool, limit: int) -> None:
+    _count(result, hits, new_only)
     if not hits:
         _gaps(result.gaps + result.lasting)  # "0" must not be read as "all is well"
     here = [h for h in hits if not h.finding.image]
     # What is waiting in an urgent place is fixed by the same command, so it is said there and only once.
-    places = {_place(h) for h in here if h.tier == "urgent"}
+    places = {place(h) for h in here if h.tier == "urgent"}
     for tier, title in TITLES.items():
-        found = [h for h in here if h.tier == tier and (tier != "fixable" or _place(h) not in places)]
+        found = [h for h in here if h.tier == tier and (tier != "fixable" or place(h) not in places)]
         if tier == "urgent":
-            found += [h for h in here if h.tier == "fixable" and _place(h) in places]
+            found += [h for h in here if h.tier == "fixable" and place(h) in places]
         _tier(title, tier, found, limit)
     if result.images:
         _images(result, [h for h in hits if h.finding.image], limit)
@@ -319,8 +400,9 @@ def show_scan(result: Scan, hits: list[Hit], new_only: bool, limit: int) -> None
     if result.same_name:
         say(t("{count} new records only share a name with a package here and were left out.",
               count=len(result.same_name)))  # fmt: skip
-    for n in result.notes:
+    for n in result.notes + result.remarks:
         say(f"* {n}")
+    show_hidden(result)
     if hits:
         _gaps(result.gaps + result.lasting)
     say("\n" + t("Compared on this computer: {list}", list=", ".join(f"{k}: {n}" for k, n in result.examined.items())))

@@ -18,8 +18,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, TypeVar
 
-from . import archive, fresh, judge, machine, trackers
-from .lang import t
+from . import archive, fresh, judge, machine, trackers, updates
+from .lang import N, t
 from .net import Client, SourceError
 from .record import Collector, Record, runtime
 from .ubuntu import Status, Tracker
@@ -82,7 +82,10 @@ class Scan:
     gaps: list[str] = field(default_factory=list)  # what a source or an error kept from being checked this time
     odd: dict[str, list[str]] = field(default_factory=dict)  # kind of error -> the entries that caused it
     lasting: list[str] = field(default_factory=list)  # what cannot be checked here, today or tomorrow
-    notes: list[str] = field(default_factory=list)
+    notes: list[str] = field(default_factory=list)  # what else to do, or to know
+    remarks: list[str] = field(default_factory=list)  # details for those who want everything
+    places: dict[str, str] = field(default_factory=dict)  # note -> the folder it is about
+    hidden: list[Hit] = field(default_factory=list)  # what the user chose to leave out, see ignore.py
 
 
 def _added(kev: dict[str, dict], ids: list[str]) -> str | None:
@@ -385,7 +388,7 @@ def _system(m: judge.Machine, since: dt.date, kev: dict[str, dict], scan: Scan) 
                          + t("not built by {distribution}, so its security data does not apply: {names}",
                              distribution=tracker.distribution, names=names))  # fmt: skip
     if idle_kernels:
-        scan.notes.append(t("{count} installed kernels are not running and were left out", count=idle_kernels))
+        scan.remarks.append(t("{count} installed kernels are not running and were left out", count=idle_kernels))
     return count
 
 
@@ -411,7 +414,7 @@ def _system_hits(m, entry, group, waiting, kernel, since, kev, published, recent
     if kernel:
         finding.running, finding.kind, finding.pids = True, "kernel", []
         finding.where = t("the running kernel, {version}", version=m.kernel)
-        finding.fix = finding.fix and judge.KERNEL_FIX + "\n" + t("(then reboot)")
+        finding.fix = finding.fix and updates.KERNEL_FIX + "\n" + t("(then reboot)")
     if waiting:
         label = f"{m.image}: " if m.image else ""
         scan.updates[f"{label}{entry.source} {entry.version}"] = (finding, [c for c, _ in group])
@@ -464,15 +467,17 @@ def _old_runtimes(machines: list[judge.Machine], today: dt.date, scan: Scan) -> 
             if ecosystem != "runtime":
                 continue
             for copy in copies:
-                series = judge.series(name, copy.version or "")
+                series = updates.series(name, copy.version or "")
                 known = ENDS[name]
                 number = [int(x) for x in series.split(".") if x.isdigit()]
                 oldest = min([int(x) for x in s.split(".")] for s in known)
                 end = known.get(series) or ("" if not number or number > oldest else "?")
                 if end and (end == "?" or end < str(today)):
-                    scan.notes.append(t("{name} {version} in {place} no longer gets security fixes, and new vulnerabilities "
-                                        "are often not listed for it: plan the move to a newer series",
-                                        name=name, version=copy.version, place=m.image or copy.root))  # fmt: skip
+                    note = t("{name} {version} in {place} no longer gets security fixes, and new vulnerabilities "
+                             "are often not listed for it: plan the move to a newer series",
+                             name=name, version=copy.version, place=m.image or copy.root)  # fmt: skip
+                    scan.notes.append(note)
+                    scan.places[note] = "" if m.image else copy.root
 
 
 _TITLE = {"python": "Python", "node": "Node.js", "php": "PHP"}
@@ -512,21 +517,29 @@ def _upkeep(m: judge.Machine, today: dt.date, scan: Scan) -> None:
                                     "unattended-upgrades"))  # fmt: skip
     if machine.reboot_needed():
         scan.notes.append(t("an installed update only takes effect after a reboot"))
-    for name, old, new in machine.foreign_updates(m.tracker.distribution if m.tracker else "Ubuntu"):
-        if name == "nodejs" and m.nodesource():
-            continue  # its vulnerabilities are judged
-        scan.notes.append(t("{name} {old} can be updated to {new} (it comes from another archive, so its "
-                            "vulnerabilities are not in the lists)", name=name, old=old, new=new))  # fmt: skip
+    others = [f"{name} {old} -> {new}" for name, old, new in machine.foreign_updates(m.tracker.distribution if m.tracker else "Ubuntu")
+              if name != "nodejs" or not m.nodesource()]  # fmt: skip
+    if others:
+        scan.notes.append(t("updates from other archives are waiting; whether they fix vulnerabilities is not in the lists: {names}",
+                            names=", ".join(others)))  # fmt: skip
 
 
 def _stage(out: Scan, part: Callable[..., T], *args: Any) -> T | None:
     """Unexpected data must cost one part of the scan, not all of it, and must be said."""
     try:
+        if part in DOING:
+            args[0].progress(t(DOING[part]))
         return part(*args)
     except Exception as exc:
         out.gaps.append(t("an unexpected error stopped one part of the check ({error}); please report it",
                           error=f"{part.__name__.strip('_')}: {type(exc).__name__}"))  # fmt: skip
         return None
+
+
+DOING = {
+    _known: N("Comparing with the lists of known vulnerabilities"),
+    _new_records: N("Comparing with new CVE records"),
+}
 
 
 def scan(
