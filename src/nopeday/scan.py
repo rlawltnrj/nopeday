@@ -176,6 +176,8 @@ def _advisories(client: Client, since: dt.date, today: dt.date, scan: Scan) -> l
     ecosystems = ("npm", "pip", "composer", "maven", "rubygems")
     jobs = [(eco, a, b) for eco in ecosystems for a, b in _windows(since, today)]
 
+    failed: dict[str, set[str]] = {}
+
     def load(job: tuple[str, dt.date, dt.date]) -> list[dict]:
         eco, a, b = job
         url = (f"https://api.github.com/advisories?type=reviewed&ecosystem={eco}&per_page=100"
@@ -183,8 +185,7 @@ def _advisories(client: Client, since: dt.date, today: dt.date, scan: Scan) -> l
         try:
             found = client.get(url)
         except SourceError as exc:
-            scan.gaps.append(t("new {name} advisories from {first} to {last} could not be read: {error}",
-                               name=eco, first=a, last=b, error=exc))  # fmt: skip
+            failed.setdefault(str(exc), set()).add(eco)
             return []
         found = [x for x in found if isinstance(x, dict)] if isinstance(found, list) else []
         if len(found) >= 100:
@@ -198,6 +199,9 @@ def _advisories(client: Client, since: dt.date, today: dt.date, scan: Scan) -> l
 
     with ThreadPoolExecutor(6) as pool:
         lists = list(pool.map(load, jobs))
+    for error, names in failed.items():
+        scan.gaps.append(t("new {name} advisories from {first} to {last} could not be read: {error}",
+                           name=", ".join(sorted(names)), first=since, last=today, error=error))  # fmt: skip
     return list({x["ghsa_id"]: x for page in lists for x in page if x.get("ghsa_id")}.values())
 
 

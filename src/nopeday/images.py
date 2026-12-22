@@ -27,8 +27,9 @@ from .lang import t
 from .machine import Installed, Inventory
 from .net import Client
 from .packages import Copy
+from .trackers import SUPPORTED
 
-FORMAT = 4
+FORMAT = 5
 MAX_FILE = 200_000_000
 MAX_TOTAL = 3_000_000_000
 LONGEST = 600
@@ -219,6 +220,26 @@ def _text(files: dict[str, Path], *names: str) -> str:
     return next((files[n].read_text("utf-8", "replace") for n in names if n in files), "")
 
 
+# Libraries that Debian and Ubuntu package themselves. pip, npm and others write elsewhere.
+_DEBIAN = ("/usr/lib/python3/dist-packages/", "/usr/lib/nodejs/", "/usr/share/nodejs/", "/usr/share/java/",
+           "/usr/share/maven-repo/", "/usr/share/php/", "/usr/share/rubygems-integration/")  # fmt: skip
+
+
+def _of_the_system(copy: list[Any], system: tuple[str, str] | None, apk: str) -> bool:
+    """
+    Files of system packages are judged by the distribution's own data: it repairs them without changing the version
+    that the project's advisory speaks of.
+    """
+    ecosystem, _, path, root = copy[:4]
+    if ecosystem == "runtime":
+        return root == "/usr"
+    if system is None or system[0] not in SUPPORTED:
+        return False
+    if system[0] == "alpine":
+        return ecosystem == "pypi" and f"\nF:{path.lstrip('/')}\n" in apk
+    return path.startswith(_DEBIAN)
+
+
 def _contents(files: dict[str, Path], work: Path) -> dict[str, Any]:
     tree = work / "tree"
     for path, stored in files.items():
@@ -238,19 +259,19 @@ def _contents(files: dict[str, Path], work: Path) -> dict[str, Any]:
         for copy in group:
             repos = sorted(fresh.repositories(copy))
             path, root = copy.path.removeprefix(prefix) or "/", copy.root.removeprefix(prefix) or "/"
-            if copy.ecosystem != "runtime" or root != "/usr":  # that one is a package of the system
-                copies.append([copy.ecosystem, copy.name, path, root, copy.version, repos, copy.tested])
+            copies.append([copy.ecosystem, copy.name, path, root, copy.version, repos, copy.tested])
     release = next((files[n] for n in ("etc/os-release", "usr/lib/os-release") if n in files), None)
     apk = _text(files, "lib/apk/db/installed", "usr/lib/apk/db/installed")
     status = "\n\n".join([_text(files, "var/lib/dpkg/status"),
                           *(p.read_text("utf-8", "replace") for n, p in sorted(files.items())
                             if n.startswith("var/lib/dpkg/status.d/") and not n.endswith(".md5sums"))])  # fmt: skip
-    system = machine.apk_installed(apk) if apk else dpkg_status(status)
+    installed = machine.apk_installed(apk) if apk else dpkg_status(status)
+    system = machine.system(str(release)) if release else None
     return {
         "format": FORMAT,
-        "system": machine.system(str(release)) if release else None,
-        "packages": {k: [dataclasses.asdict(e) for e in v] for k, v in system.items()},
-        "copies": copies,
+        "system": system,
+        "packages": {k: [dataclasses.asdict(e) for e in v] for k, v in installed.items()},
+        "copies": [c for c in copies if not (installed and _of_the_system(c, system, apk))],
         "complete": found.complete,
         "unread": [p.removeprefix(prefix) for p in found.unread],
     }

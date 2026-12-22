@@ -242,6 +242,24 @@ def test_an_image_says_when_its_system_was_not_checked(tmp_path, release, status
     assert any("shop:1" in g for g in result.lasting) == bool(expected)
 
 
+def test_files_of_system_packages_are_left_to_the_distribution(tmp_path):
+    # Ubuntu repairs commons-io 2.11.0 and still calls it 2.11.0; the project's advisory would call it vulnerable for ever.
+    python = "Metadata-Version: 2.1\nName: demo\nVersion: 1.0\n"
+    debian = {"etc/os-release": "ID=debian\nVERSION_CODENAME=bookworm\n",
+              "var/lib/dpkg/status": "Package: demo\nStatus: install ok installed\nVersion: 1\n",
+              "usr/lib/python3/dist-packages/demo-1.0.dist-info/METADATA": python,
+              "usr/local/lib/python3.12/site-packages/demo-1.0.dist-info/METADATA": python}  # fmt: skip
+    folder = "usr/lib/python3.12/site-packages/{}-1.0.dist-info"
+    alpine = ALPINE | {folder.format(n) + "/METADATA": python for n in ("own", "pip")}
+    alpine["lib/apk/db/installed"] = alpine["lib/apk/db/installed"].rstrip("\n") + f"\nF:{folder.format('own')}\nR:METADATA\n\n"
+    for n, (files, expected) in enumerate(((debian, ["/usr/local/lib/python3.12/site-packages/demo-1.0.dist-info"]),
+                                           (alpine, [f"/{folder.format('pip')}"]))):  # fmt: skip
+        work = tmp_path / str(n)
+        (work / "store").mkdir(parents=True)
+        found = images._unpack(io.BytesIO(saved(layer(files))), work / "store", set())
+        assert [c[2] for c in images._contents(found.files, work)["copies"]] == expected
+
+
 def test_docker_and_podman_are_both_read(monkeypatch):
     one, two = images.Image("a" * 64, "one", True), images.Image("b" * 64, "two", True)
     monkeypatch.setattr(images, "programs", lambda: ["docker", "podman"])
