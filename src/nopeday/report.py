@@ -210,6 +210,10 @@ def _block(items: list[Hit]) -> None:
     (_project if items[0].finding.kind in ON_DISK else _package)(items)
 
 
+def _upgrade(finding: judge.Finding) -> str:
+    return "apk update && apk upgrade" if finding.fix.startswith("apk ") else "sudo apt update && sudo apt upgrade"
+
+
 def _tier(title: str, tier: str, found: list[Hit], limit: int) -> None:
     blocks = groups(found, _place)
     if not blocks:
@@ -219,7 +223,7 @@ def _tier(title: str, tier: str, found: list[Hit], limit: int) -> None:
     if system:
         free = sum(not all(h.finding.pro for h in b) for b in system)
         say("- " + t("system packages: {names}", names=_few([b[0].finding.what for b in system], limit)))
-        text = t("fix: {command}", command="sudo apt update && sudo apt upgrade")
+        text = t("fix: {command}", command=_upgrade(system[0][0].finding))
         if free < len(system):
             text += "   " + t("({count} of them need Ubuntu Pro)", count=len(system) - free)
         say(text, "    ")
@@ -258,7 +262,7 @@ def _images(result: Scan, hits: list[Hit], limit: int) -> None:
 
 
 def show_scan(result: Scan, hits: list[Hit], new_only: bool, limit: int) -> None:
-    count = len({h.ids[0] for h in hits})
+    count = len({h.ids[0] for h in hits}.union(*([] if new_only else (cves for _, cves in result.updates.values()))))
     urgent = len(groups([h for h in hits if h.tier == "urgent"], lambda h: (h.finding.image, _place(h))))
     if new_only:
         say(t("{count} new vulnerabilities concern this machine since the last run; urgent places: {urgent}",
@@ -267,6 +271,8 @@ def show_scan(result: Scan, hits: list[Hit], new_only: bool, limit: int) -> None
         say(
             t("{count} known vulnerabilities concern this machine; urgent places: {urgent}", count=count, urgent=urgent)
         )
+    if not hits:
+        _gaps(result.gaps)  # "0" must not be read as "all is well"
     here = [h for h in hits if not h.finding.image]
     # What is waiting in an urgent place is fixed by the same command, so it is said there and only once.
     places = {_place(h) for h in here if h.tier == "urgent"}
@@ -284,6 +290,7 @@ def show_scan(result: Scan, hits: list[Hit], new_only: bool, limit: int) -> None
               count=len({c for _, cves in own.values() for c in cves})))  # fmt: skip
         if pro := sum(f.pro for f, _ in own.values()):
             say(t("{count} of them need Ubuntu Pro (free for personal use).", count=pro))
+        say(t("fix: {command}", command=_upgrade(next(iter(own.values()))[0])))
     if minor := len({h.ids[0] for h in here if h.tier == "minor"}):
         say(t("{count} more have no fix yet and are minor or not in use (--json lists them).", count=minor))
     if result.older_unfixed:
@@ -293,5 +300,6 @@ def show_scan(result: Scan, hits: list[Hit], new_only: bool, limit: int) -> None
               count=len(result.same_name)))  # fmt: skip
     for n in result.notes:
         say(f"* {n}")
-    _gaps(result.gaps)
+    if hits:
+        _gaps(result.gaps)
     say("\n" + t("Compared on this computer: {list}", list=", ".join(f"{k}: {n}" for k, n in result.examined.items())))

@@ -491,3 +491,32 @@ def test_a_series_without_support_is_said(tmp_path):
     scan._old_runtimes([box(tmp_path)], dt.date(2026, 6, 1), result)
     said = " ".join(result.notes)
     assert "7.4.33" in said and "8.1.20" in said and "8.4.1" not in said and "9.0.1" not in said
+
+
+# --- what a fresh machine of another kind says
+
+
+def test_an_unsupported_distribution_is_never_just_zero(tmp_path, capsys):
+    client = Fake({"known_exploited": {"vulnerabilities": []}})
+    result = scan.scan(client, box(tmp_path, packages=None, system=("fedora", "43")), 14, today=TODAY)
+    assert any("this distribution" in g for g in result.gaps)
+    report.show_scan(result, result.hits, False, 8)
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[0].startswith("0 known") and "Not checked:" in lines[1:4]
+
+
+def test_waiting_system_updates_count_and_come_with_a_command(capsys):
+    result = scan.Scan("2030-01-01")
+    f = judge.Finding(
+        "musl", "system package (musl)", "1.0-r0", "vulnerable", None, None, kind="system", fix="apk upgrade musl"
+    )
+    result.updates["musl 1.0-r0"] = (f, ["CVE-1", "CVE-2"])
+    report.show_scan(result, [], False, 8)
+    out = capsys.readouterr().out
+    assert out.startswith("2 known") and "fix: apk update && apk upgrade" in out and "sudo apt" not in out
+
+
+def test_a_system_version_that_cannot_be_compared_is_said():
+    result = scan.Scan("")
+    assert not scan._older(box(), "1.0", "not a version", result)
+    assert "not a version" in result.gaps[0]

@@ -564,9 +564,16 @@ def inventory_gaps(inventory: Inventory) -> list[str]:
     return out
 
 
-def _judge_system(report: Report, m: Machine, answers: dict[str, Status], names: set[str], is_kernel: bool) -> None:
+def system_gap(m: Machine) -> str:
+    """Why the system packages say nothing here, or ""."""
     if m.packages is None or m.system is None or m.system[0] not in trackers.SUPPORTED:
-        report.gaps.append(t("system packages of this distribution are not checked yet; Ubuntu, Debian and Alpine are"))
+        return t("system packages of this distribution are not checked yet; Ubuntu, Debian and Alpine are")
+    return ""
+
+
+def _judge_system(report: Report, m: Machine, answers: dict[str, Status], names: set[str], is_kernel: bool) -> None:
+    if gap := system_gap(m):
+        report.gaps.append(gap)
     elif m.tracker is None and not answers:
         report.gaps.append(
             t("the distribution's security data could not be loaded, so system packages were not checked")

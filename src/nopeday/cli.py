@@ -231,7 +231,7 @@ def run_scan(client: Client, args: argparse.Namespace) -> int:
             path.chmod(0o600)
     if any(h.tier == "urgent" for h in hits):
         return 10
-    return 12 if hits else 13 if result.gaps else 0
+    return 12 if hits or result.updates and not args.new else 13 if result.gaps else 0
 
 
 if __name__ == "__main__":

@@ -310,7 +310,7 @@ def _system(m: judge.Machine, since: dt.date, kev: dict[str, dict], scan: Scan) 
                     continue
                 count += 1
                 if status.state == "fixed":
-                    if _older(m, entry.version, status.version):
+                    if _older(m, entry.version, status.version, scan):
                         waiting.append((cve, status))
                 elif recent(cve):
                     new.append((cve, status))
@@ -329,10 +329,14 @@ def _system(m: judge.Machine, since: dt.date, kev: dict[str, dict], scan: Scan) 
     return count
 
 
-def _older(m: judge.Machine, version: str, fixed: str) -> bool:
+def _older(m: judge.Machine, version: str, fixed: str, scan: Scan | None = None) -> bool:
     try:
         return judge.satisfies(m.scheme, version, [("<", fixed)])
     except judge.BadVersion:
+        if scan:
+            gap = f"{version}: " + t("the fixed version could not be compared ({version})", version=fixed)
+            if gap not in scan.gaps:
+                scan.gaps.append(gap)
         return False
 
 
@@ -451,6 +455,8 @@ def scan(
     _new_advisories(client, machines, first, today, kev, out)
     _new_records(client, machines, since, today, kev, out)
     _wordpress_core(client, machines, out)
+    if gap := judge.system_gap(m):
+        out.gaps.append(gap)
     count = _system(m, since, kev, out)
     groups: dict[tuple[str, str], list[judge.Machine]] = {}
     for image in images or []:
