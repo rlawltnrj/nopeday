@@ -64,7 +64,7 @@ def installed():
                         npm[d["name"]].append((str(d.get("version")), p[: -len("/package.json")]))
                 except (OSError, ValueError, AttributeError):
                     pass
-        elif ("/lib/python" in p or not re.search(r"/(?:pkgs|\.cache)/", p)) and (
+        elif ("/lib/python" in p and "/pkgs/" not in p or not re.search(r"/(?:pkgs|\.cache)/", p)) and (
             m := re.match(r"(.+?)-(\d[^-]*)", parts[-1].rsplit(".", 1)[0])
         ):
             pypi[re.sub(r"[-_.]+", "-", m[1]).lower()].append((m[2], p))
@@ -87,7 +87,9 @@ def advisories(path, names, key):
 
 
 def cves(d):
-    return [i for i in [d["id"], *d.get("aliases", [])] if i.startswith("CVE-")]
+    """An advisory about several CVEs does not say which version fixes which of them, so it is no key."""
+    found = {i for i in [d["id"], *d.get("aliases", [])] if i.startswith("CVE-")}
+    return sorted(found) if len(found) == 1 else []
 
 
 def spans(a):
@@ -144,6 +146,7 @@ def main():
     for cve, path in json.loads(done.stdout):
         truth[cve].add(path)
     print("packages", len(npm), len(pypi), "CVEs about them", len(seen), "with an affected copy", len(truth))
+    (OUT / "all.json").write_text(json.dumps({c: sorted(p) for c, p in truth.items()}))
     rng = random.Random(int(sys.argv[3]) if len(sys.argv) > 3 else 20261223)
     yes, no = sorted(truth), sorted(set(seen) - set(truth))
     rng.shuffle(yes), rng.shuffle(no)

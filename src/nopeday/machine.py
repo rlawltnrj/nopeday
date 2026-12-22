@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import csv
+import datetime as dt
 import gzip
 import ipaddress
 import json
@@ -14,6 +16,8 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from . import packages
+from .packages import Copy
 from .record import norm
 
 DEFAULT_ROOTS = ("/home", "/root", "/opt", "/srv", "/var/www", "/usr/local", "/usr/lib/node_modules")
@@ -113,15 +117,6 @@ def processes(proc: str = "/proc") -> list[Process]:
 
 
 @dataclass
-class Copy:
-    ecosystem: str
-    name: str
-    path: str
-    root: str  # the project or environment it belongs to
-    version: str | None = None
-
-
-@dataclass
 class Inventory:
     copies: dict[tuple[str, str], list[Copy]] = field(default_factory=lambda: defaultdict(list))
     roots: list[str] = field(default_factory=list)
@@ -129,6 +124,9 @@ class Inventory:
     unreadable: int = 0
     complete: bool = True
     skipped_mounts: list[str] = field(default_factory=list)
+
+    def add(self, copy: Copy) -> None:
+        self.copies[copy.ecosystem, copy.name].append(copy)
 
 
 _DIST = re.compile(r"(.+?)-(\d[^-]*)(?:-py\d.*)?\.(?:dist|egg)-info")
@@ -166,10 +164,31 @@ def _units(roots: list[str], found: Inventory) -> list[str]:
     return sorted((set(units) | below) - set(found.skipped_mounts))
 
 
-def _find(unit: str, deadline: float) -> tuple[list[str], int, bool]:
-    command = ["find", unit, "-xdev", "(", "-name", ".git", "-o", "-name", "__pycache__", ")", "-prune", "-o",
-               "(", "-path", "*/node_modules/*", "-name", "package.json", "-o", "-name", "*.dist-info",
-               "-o", "-name", "*.egg-info", ")", "-print0"]  # fmt: skip
+WANTED = ("*/node_modules/*/package.json", "*.dist-info", "*.egg-info", "*/composer/installed.json",
+          "*/specifications/*.gemspec", "*.jar", "*.war", "*/wp-includes/version.php")  # fmt: skip
+
+
+def _find(unit: str, deadline: float, depth: int | None = None) -> tuple[list[str], int, bool]:
+    limit = ["-maxdepth", str(depth)] if depth else []
+    command = [
+        "find",
+        unit,
+        *limit,
+        "-xdev",
+        "(",
+        "-name",
+        ".git",
+        "-o",
+        "-name",
+        "__pycache__",
+        ")",
+        "-prune",
+        "-o",
+        "(",
+    ]
+    for n, wanted in enumerate(WANTED):
+        command += (["-o"] if n else []) + ["-path", wanted]
+    command += [")", "-print0"]
     try:
         done = subprocess.run(command, capture_output=True, timeout=max(0.1, deadline - time.monotonic()),
                               check=False, env={**os.environ, "LC_ALL": "C"})  # fmt: skip
@@ -187,23 +206,43 @@ def inventory(roots: list[str], budget: float = 90) -> Inventory:
             found.roots.append(r)
     deadline = time.monotonic() + budget
     with ThreadPoolExecutor(8) as pool:
-        results = list(pool.map(lambda u: _find(u, deadline), _units(found.roots, found)))
+        units = _units(found.roots, found)
+        shallow = {os.path.dirname(u) for u in units} | set(found.roots)  # files beside the searched folders
+        jobs = [(u, None) for u in units] + [(d, 1) for d in shallow if d not in units]
+        results = list(pool.map(lambda job: _find(job[0], deadline, job[1]), jobs))
+    archives = []
     for paths, denied, complete in results:
         found.unreadable += denied
         found.complete &= complete
         for path in paths:
-            _add(found, path)
+            if path.endswith((".jar", ".war")):
+                archives.append(path)
+            else:
+                _add(found, path)
+    with ThreadPoolExecutor(8) as pool:
+        for copies in pool.map(lambda p: packages.java_archive(p), archives):
+            for copy in copies:
+                found.add(copy)
     return found
 
 
 def _add(found: Inventory, path: str) -> None:
     folder, base = os.path.split(path)
-    if base == "package.json":
+    if base == "installed.json":
+        for copy in packages.composer(path):
+            found.add(copy)
+    elif base == "version.php":
+        for copy in packages.wordpress(os.path.dirname(folder)):
+            found.add(copy)
+    elif base.endswith(".gemspec"):
+        if copy := packages.gem(path):
+            found.add(copy)
+    elif base == "package.json":
         if m := _NPM.fullmatch(path):
             found.copies["npm", m[2]].append(Copy("npm", m[2], folder, m[1] or "/"))
     elif m := _DIST.fullmatch(base):
         env = _ENV.fullmatch(folder)
-        if not env and re.search(r"/(?:pkgs|\.cache)/", folder):
+        if not env and "/.cache/" in folder or re.search(r"/pkgs/[^/]+/(?:lib/python|site-packages)", path):
             found.cached += 1  # a download cache; nothing imports from there
             return
         name = norm("pypi", m[1])
@@ -245,17 +284,23 @@ class Installed:
     binaries: list[str] = field(default_factory=list)
 
 
-def codename() -> str | None:
+def system(file: str = "/etc/os-release") -> tuple[str, str] | None:
+    """("ubuntu", "noble"), ("alpine", "v3.20"), or None when it has no name that a tracker could use."""
     try:
-        pairs = dict(line.split("=", 1) for line in Path("/etc/os-release").read_text().splitlines() if "=" in line)
-    except OSError:
+        pairs = dict(line.split("=", 1) for line in Path(file).read_text().splitlines() if "=" in line)
+    except (OSError, UnicodeDecodeError):
         return None
-    return pairs.get("VERSION_CODENAME", "").strip('"') if pairs.get("ID", "").strip('"') == "ubuntu" else None
+    ident, name, number = (pairs.get(k, "").strip("\"'") for k in ("ID", "VERSION_CODENAME", "VERSION_ID"))
+    if ident == "alpine":
+        found = re.match(r"\d+\.\d+", number)
+        return (ident, f"v{found[0]}") if found else None
+    return (ident, name) if ident and name else None
 
 
-def installed() -> dict[str, list[Installed]] | None:
+def installed(folder: str | None = None, debian: bool = False) -> dict[str, list[Installed]] | None:
+    """The system packages by source package; `folder` is the dpkg folder of an image."""
     fields = "${db:Status-Abbrev}\\t${source:Package}\\t${source:Version}\\t${binary:Package}\\n"
-    text = run("dpkg-query", "-W", "-f", fields)
+    text = run("dpkg-query", *([f"--admindir={folder}"] if folder else []), "-W", "-f", fields)
     if text is None:
         return None
     out: dict[str, list[Installed]] = defaultdict(list)
@@ -263,31 +308,71 @@ def installed() -> dict[str, list[Installed]] | None:
         status, source, version, binary = line.split("\t")
         if status[1:2] not in ("i", "U", "F", "H", "W", "t"):  # removed, only configuration left
             continue
-        entry = next((i for i in out[source] if i.version == version), None)
-        if entry is None:
-            entry = Installed(source, version)
-            out[source].append(entry)
-        entry.binaries.append(binary)
+        if debian and source.startswith("linux-signed-"):  # signed images carry the same code as "linux"
+            source, version = "linux", version.replace("+", "-", 1)
+        _put(out, source, version, binary)
     return dict(out)
 
 
-def foreign_updates() -> list[tuple[str, str, str]]:
-    """(package, installed, available) for waiting updates that come from archives other than Ubuntu's."""
+def _put(out: dict[str, list[Installed]], source: str, version: str, binary: str) -> None:
+    entry = next((i for i in out[source] if i.version == version), None)
+    if entry is None:
+        entry = Installed(source, version)
+        out[source].append(entry)
+    entry.binaries.append(binary)
+
+
+def apk_installed(database: str) -> dict[str, list[Installed]]:
+    """Alpine's /lib/apk/db/installed: P: name, V: version, o: source package."""
+    out: dict[str, list[Installed]] = defaultdict(list)
+    for block in database.split("\n\n"):
+        pairs = dict(line.split(":", 1) for line in block.splitlines() if line[1:2] == ":")
+        if pairs.get("P") and pairs.get("V"):
+            _put(out, pairs.get("o") or pairs["P"], pairs["V"], pairs["P"])
+    return dict(out)
+
+
+def foreign_updates(distribution: str) -> list[tuple[str, str, str]]:
+    """(package, installed, available) for waiting updates that come from archives other than the distribution's."""
     text = run("apt", "list", "--upgradable") or ""
     rows = re.findall(r"^([^/\s]+)/\S+ (\S+) \S+ \[upgradable from: ([^\]]+)\]", text, re.MULTILINE)
-    ubuntu, last = set(), None
+    own, last = set(), None
     for line in (run("apt-cache", "policy") or "").splitlines():
         if m := re.match(r"\s*-?\d+ (\S+://\S+) (\S+)", line):
             last = m[1]
-        elif last and re.match(r"\s*release .*\bo=Ubuntu", line):
-            ubuntu.add(last)
+        elif last and re.match(rf"\s*release .*\bo={distribution}\b", line):
+            own.add(last)
     out = []
     for name, new, old in sorted(set(rows)):
         after = (run("apt-cache", "policy", name) or "").split(f" {new} ", 1)
         first = re.search(r"\n\s+-?\d+ (\S+://\S+) ", after[1]) if len(after) == 2 else None
-        if first and first[1] not in ubuntu:
+        if first and first[1] not in own:
             out.append((name, old, new))
     return out
+
+
+def end_of_support(system: tuple[str, str] | None, folder: str = "/usr/share/distro-info") -> dt.date | None:
+    """The last day of regular security updates, from the list the distribution installs itself."""
+    if not system:
+        return None
+    try:
+        rows = list(csv.DictReader(Path(folder, f"{system[0]}.csv").read_text().splitlines()))
+        row = next(r for r in rows if r["series"] == system[1])
+        return dt.date.fromisoformat(max(row.get(k) or "" for k in ("eol", "eol-server", "eol-lts")))
+    except (OSError, ValueError, KeyError, StopIteration, csv.Error):
+        return None
+
+
+def automatic_updates() -> bool | None:
+    text = run("apt-config", "dump", "APT::Periodic::Unattended-Upgrade")
+    if text is None:
+        return None
+    setting = re.search(r'"(\d+)"', text)
+    return bool(setting and int(setting[1]))
+
+
+def reboot_needed() -> bool:
+    return os.path.exists("/var/run/reboot-required")
 
 
 def upgrades() -> dict[str, list[tuple[float, str, str]]]:
@@ -329,7 +414,10 @@ def kernel_package(release: str, packages: dict[str, list[Installed]]) -> Instal
     """The Ubuntu source package of the running kernel (modules, because images come from linux-signed)."""
     for entries in packages.values():
         for e in entries:
-            if e.source.startswith("linux") and any(b.split(":")[0] == f"linux-modules-{release}" for b in e.binaries):
+            names = {b.split(":")[0] for b in e.binaries}
+            # On Ubuntu the image comes from linux-signed, whose versions differ; the modules come from "linux".
+            if e.source.startswith("linux") and not e.source.startswith("linux-signed") and names & {
+                f"linux-modules-{release}", f"linux-image-{release}"}:  # fmt: skip
                 return e
     return None
 

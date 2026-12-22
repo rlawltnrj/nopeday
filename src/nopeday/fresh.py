@@ -20,15 +20,22 @@ from typing import Any
 
 from .machine import Copy, Inventory
 from .net import Client, SourceError
-from .record import Component, norm
-from .versions import BadVersion, Constraint, parse_range
+from .record import Component, norm, ranges
 
 BASE = "https://github.com/CVEProject/cvelistV5/releases/download"
 LATEST = "https://api.github.com/repos/CVEProject/cvelistV5/releases?per_page=1"
 KEEP = 60 * 86400
 MAX_RECORD = 4_000_000
 _REPO = re.compile(r"github\.com[/:]([\w.-]+/[\w.-]+?)(?:\.git)?(?:[/#?\s\"'>]|$)", re.IGNORECASE)
-_REGISTRY = {"npm": re.compile(r"npmjs\.(?:com|org)"), "pypi": re.compile(r"pypi\.(?:org|python\.org)")}
+_REGISTRY = {
+    "npm": re.compile(r"npmjs\.(?:com|org)"),
+    "pypi": re.compile(r"pypi\.(?:org|python\.org)"),
+    "composer": re.compile(r"packagist\.org"),
+    "maven": re.compile(r"maven"),
+    "rubygems": re.compile(r"rubygems\.org"),
+    "wordpress": re.compile(r"wordpress\.org/(?:plugins|themes)"),
+}
+_FULL_NAMES = ("composer", "maven")  # these names contain their owner, so sharing one is no accident
 
 
 def _dicts(value: Any) -> list[dict[str, Any]]:
@@ -102,6 +109,10 @@ def today_so_far(client: Client) -> list[dict[str, Any]]:
 
 def repositories(copy: Copy) -> set[str]:
     """The GitHub repositories an installed package names as its own."""
+    if copy.repos is not None:
+        return copy.repos
+    if copy.ecosystem not in ("npm", "pypi"):
+        return set()
     try:
         if copy.ecosystem == "npm":
             data = json.loads(Path(copy.path, "package.json").read_text(encoding="utf-8"))
@@ -130,33 +141,6 @@ def _relation(mine: set[str], named: set[str]) -> str:
     return OTHER
 
 
-def ranges(product: dict[str, Any]) -> tuple[list[list[Constraint]], bool]:
-    """(affected ranges, whether every entry could be read)."""
-    out: list[list[Constraint]] = []
-    clear = True
-    for v in product.get("versions") or []:
-        if not isinstance(v, dict) or v.get("status", "affected") != "affected":
-            continue
-        start = str(v.get("version") or "").strip()
-        end = next(
-            ((op, str(v[k]).strip()) for k, op in (("lessThan", "<"), ("lessThanOrEqual", "<=")) if v.get(k)), None
-        )
-        try:
-            if re.search(r"[<>=]", start):
-                out.append(parse_range(start))
-            elif v.get("versionType") == "git" or start.lower() in ("n/a", "unspecified", "") and not end:
-                clear = False
-            else:
-                low = [] if start in ("0", "*", "", "n/a", "unspecified") else [(">=" if end else "=", start)]
-                high = [end] if end and end[1] != "*" else []
-                out.append([*low, *high])
-        except BadVersion:
-            clear = False
-    if product.get("defaultStatus") == "affected" and not out:
-        clear = False
-    return out, clear and bool(out)
-
-
 def match(
     record: dict[str, Any], names: dict[str, list[tuple[str, str]]], inventory: Inventory
 ) -> list[tuple[Component, list[Copy], str]]:
@@ -171,13 +155,15 @@ def match(
         if not isinstance(product, dict):
             continue
         labels = {str(product.get(k) or "").lower() for k in ("packageName", "product")} - {""}
+        if place := re.search(r"wordpress\.org/(plugin|theme)s", str(product.get("collectionURL") or "")):
+            labels = {f"{place[1]}/{str(product.get('packageName') or '').lower()}"}
         for key in {k for label in labels for k in names.get(label, []) + names.get(norm("pypi", label), [])} - seen:
             seen.add(key)
             copies = inventory.copies[key]
             registry = str(product.get("collectionURL") or "")
             if registry and not _REGISTRY[key[0]].search(registry) and "github.com" not in registry:
                 continue  # it says itself that it is a package of another ecosystem
-            named = bool(_REGISTRY[key[0]].search(registry))
+            named = bool(_REGISTRY[key[0]].search(registry)) or key[0] in _FULL_NAMES
             spans, clear = ranges(product)
             component = Component(key[0], key[1], spans, unreadable=not clear, sources={"CVE record"})
             groups: dict[str, list[Copy]] = {}

@@ -1,0 +1,64 @@
+"""The language of the output. English text is the key; `t` gives the reader's language."""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import subprocess
+from importlib import resources
+
+LANGUAGES = {"en": "English", "ko": "한국어", "ja": "日本語", "zh": "简体中文", "es": "Español", "fr": "Français",
+             "de": "Deutsch", "pt": "Português"}  # fmt: skip
+_catalog: dict[str, str] = {}
+
+
+def N(text: str) -> str:  # noqa: N802
+    """Marks a text that `t` translates later, when the language is known."""
+    return text
+
+
+def t(text: str, /, **values: object) -> str:
+    shown = _catalog.get(text, text)
+    return shown.format(**values) if values else shown  # text from outside may hold braces
+
+
+def load(language: str) -> dict[str, str]:
+    if language == "en":
+        return {}
+    return json.loads(resources.files("nopeday").joinpath(f"languages/{language}.json").read_text(encoding="utf-8"))
+
+
+def use(language: str) -> None:
+    _catalog.clear()
+    _catalog.update(load(language))
+
+
+def _known(value: str | None) -> str | None:
+    code = re.split(r"[_.@-]", (value or "").strip().lower())[0]
+    return code if code in LANGUAGES else None
+
+
+def _windows() -> str | None:
+    """WSL often has no language of its own; the person's Windows does."""
+    try:
+        done = subprocess.run(["reg.exe", "query", r"HKCU\Control Panel\International", "/v", "LocaleName"],
+                              capture_output=True, timeout=3, check=False, cwd="/mnt/c")  # fmt: skip
+    except (OSError, subprocess.SubprocessError):
+        return None
+    m = re.search(rb"LocaleName\s+REG_SZ\s+([\w-]+)", done.stdout)
+    return m[1].decode() if m else None
+
+
+def detect(release: str = "") -> str:
+    env = os.environ
+    if chosen := _known(env.get("NOPEDAY_LANG")):
+        return chosen
+    # The first of these that is set decides, as everywhere on Unix. "C" means nobody chose a language.
+    setting = next((env[k] for k in ("LC_ALL", "LC_MESSAGES", "LANG") if env.get(k)), "")
+    if setting.split(".")[0] not in ("", "C", "POSIX"):
+        return _known(setting) or "en"
+    for value in (env.get("LANGUAGE") or "").split(":"):
+        if found := _known(value):
+            return found
+    return (_known(_windows()) if "microsoft" in release.lower() else None) or "en"

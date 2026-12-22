@@ -6,6 +6,7 @@ import re
 import subprocess
 from collections.abc import Callable
 from functools import cmp_to_key
+from itertools import zip_longest
 
 from packaging.version import InvalidVersion, Version
 
@@ -63,7 +64,75 @@ def cmp_dpkg(a: str, b: str) -> int:
     return 0
 
 
-COMPARE: dict[str, Callable[[str, str], int]] = {"npm": cmp_semver, "pypi": cmp_pep440, "ubuntu": cmp_dpkg}
+# Words in version numbers, relative to the plain release (0). Every ecosystem has its own idea of the rest.
+_WORDS = {
+    "composer": {"dev": -6, "alpha": -5, "a": -5, "beta": -4, "b": -4, "rc": -2, "stable": 0, "patch": 1, "pl": 1, "p": 1},
+    "wordpress": {"dev": -6, "alpha": -5, "a": -5, "beta": -4, "b": -4, "rc": -2, "stable": 0, "pl": 1, "p": 1},
+    "maven": {"alpha": -5, "a": -5, "beta": -4, "b": -4, "milestone": -3, "m": -3, "rc": -2, "cr": -2, "snapshot": -1,
+              "ga": 0, "final": 0, "release": 0, "sp": 1},
+    "rubygems": {},
+}  # fmt: skip
+_OTHER = {"maven": 2, "rubygems": -3}  # an unlisted word: later than the release (Maven), or before it (Ruby)
+
+
+def _tokens(ecosystem: str, version: str) -> list[tuple[int, int, str]]:
+    """Each part as (rank, number, word). A missing part equals 0 and equals the plain release."""
+    text = version.strip().lower()
+    text = re.sub(r"^v(?=\d)", "", text)
+    if ecosystem in ("composer", "wordpress"):
+        text = text.split("+", 1)[0]
+    if not re.fullmatch(r"\d[\w.+-]*", text) or len(text) > 100:
+        raise BadVersion(version)
+    out = []
+    for part in re.findall(r"\d+|[a-z]+", text):
+        if part.isdigit():
+            out.append((3 if int(part) else 0, int(part), ""))
+            continue
+        rank = _WORDS[ecosystem].get(part, _OTHER.get(ecosystem))
+        if rank is None:
+            raise BadVersion(version)
+        out.append((rank, 0, "" if part in _WORDS[ecosystem] else part))
+    return out
+
+
+def _worded(ecosystem: str) -> Callable[[str, str], int]:
+    def compare(a: str, b: str) -> int:
+        left, right = _tokens(ecosystem, a), _tokens(ecosystem, b)
+        for x, y in zip_longest(left, right, fillvalue=(0, 0, "")):
+            if x != y:
+                return 1 if x > y else -1
+        return 0
+
+    return compare
+
+
+_APK = re.compile(
+    r"(\d+(?:\.\d+)*)([a-z]?)((?:_(?:alpha|beta|pre|rc|cvs|svn|git|hg|p)\d*)*)(?:~[0-9a-f]+)?(?:-r(\d+))?"
+)
+_APK_WORDS = {"alpha": -4, "beta": -3, "pre": -2, "rc": -1, "cvs": 1, "svn": 2, "git": 3, "hg": 4, "p": 5}
+
+
+def cmp_apk(a: str, b: str) -> int:
+    """Alpine: 1.2.3b_rc1-r4"""
+
+    def key(version: str) -> tuple:
+        m = _APK.fullmatch(version)
+        if not m:
+            raise BadVersion(version)
+        words = [(_APK_WORDS[w], int(n or 0)) for w, n in re.findall(r"_([a-z]+)(\d*)", m[3])]
+        return [int(x) for x in m[1].split(".")], m[2], [*words, (0, 0)], int(m[4] or 0)
+
+    x, y = key(a), key(b)
+    return (x > y) - (x < y)
+
+
+COMPARE: dict[str, Callable[[str, str], int]] = {
+    "npm": cmp_semver,
+    "pypi": cmp_pep440,
+    "dpkg": cmp_dpkg,
+    "apk": cmp_apk,
+    **{e: _worded(e) for e in _WORDS},
+}
 
 
 def parse_range(text: str) -> list[Constraint]:

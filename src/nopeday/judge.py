@@ -8,9 +8,11 @@ import shlex
 import shutil
 from dataclasses import dataclass, field
 
-from . import fresh, machine
-from .machine import Copy, Installed, Inventory, Process, is_local
-from .record import Component, Record
+from . import fresh, machine, trackers
+from .lang import t
+from .machine import Installed, Inventory, Process, is_local
+from .packages import Copy
+from .record import ON_DISK, Component, Record
 from .ubuntu import Status, Tracker, from_page
 from .versions import BadVersion, kernel_status, lowest, satisfies
 
@@ -23,40 +25,26 @@ class Finding:
     what: str
     where: str
     version: str
-    state: str  # vulnerable, fixed, unknown
+    state: str  # vulnerable, stale, fixed, unknown
     running: bool | None = None  # None: could not tell
     network: bool | None = None  # listens beyond this machine
     why: str = ""
     fix: str = ""
     pids: list[int] = field(default_factory=list)
-    kind: str = ""
+    kind: str = ""  # an ecosystem, "system", "kernel"
     target: str = ""  # the version the fix leads to
     sure: bool = True  # False: a program of the same project or environment runs, which may not use this package
+    pro: bool = False  # the fix needs Ubuntu Pro
+    image: str = ""  # the container image it is in
+    root: str = ""  # the project or environment a language package belongs to
 
     @property
     def verdict(self) -> str:
-        if self.state == "unknown":
-            return UNKNOWN
+        if self.state in ("unknown", "fixed"):
+            return self.state
         if self.state == "stale":
             return RESTART
-        if self.state == "fixed":
-            return FIXED
         return ACT if self.running else PRESENT
-
-
-def judge_fresh(copy: Copy, component: Component, relation: str, procs: list[Process]) -> Finding | None:
-    """A copy judged by the CVE record alone. A shared name is worth a look, never a verdict."""
-    f = judge_copy(copy, component, procs)
-    if f is None or relation == fresh.OTHER:
-        return None
-    if relation == fresh.CONFIRMED:
-        f.why += " of the CVE record; the package databases do not list it yet"
-    elif f.state == "fixed":
-        return None
-    else:
-        f.state, f.fix = "unknown", ""
-        f.why = "it has the name and a version the CVE record gives, but nothing confirms that it is the same project"
-    return f
 
 
 @dataclass
@@ -66,11 +54,25 @@ class Machine:
     inventory: Inventory
     procs: list[Process]
     packages: dict[str, list[Installed]] | None
-    codename: str | None
+    system: tuple[str, str] | None  # ("ubuntu", "noble")
     kernel: str
     tracker: Tracker | None = None
     errors: list[str] = field(default_factory=list)
     upgrades: dict[str, list[tuple[float, str, str]]] = field(default_factory=dict)
+    image: str = ""  # set when this is a container image and not the machine itself
+    in_use: bool = False  # a container of this image is running
+    exposed: bool = False  # and it publishes a port to the network
+    known_users: dict[tuple[str, str], tuple[bool | None, list[Process]]] = field(default_factory=dict)
+
+    @property
+    def scheme(self) -> str:
+        return self.tracker.scheme if self.tracker else "dpkg"
+
+    def users_of(self, copy: Copy) -> tuple[bool | None, list[Process]]:
+        key = (copy.ecosystem, copy.root)
+        if key not in self.known_users:
+            self.known_users[key] = users_of(copy, self.procs)
+        return self.known_users[key]
 
 
 @dataclass
@@ -85,12 +87,24 @@ class Report:
         return next((v for v in ORDER if v in found), ABSENT)
 
 
+# --- is it in use? -----------------------------------------------------------------------------------
+
+_PHP = r"(?:php|apache2|httpd|lsphp|litespeed|frankenphp)"
+RUNTIMES = {
+    "npm": r"(?:node|nodejs|bun|deno|npm|npx|next|vite)",
+    "pypi": r"(?:python|pypy)",
+    "composer": _PHP,
+    "wordpress": _PHP,
+    "maven": r"(?:java|jsvc)",
+    "rubygems": r"(?:ruby|puma|unicorn|passenger|rails|bundle)",
+}
+WEB_ROOTS = ("/var/www", "/srv", "/usr/share/nginx", "/opt")
+
+
 def _network(procs: list[Process]) -> bool | None:
-    if not procs:
-        return None
     if any(not is_local(a) for p in procs for a, _ in p.ports):
         return True
-    return None if any(p.exe is None for p in procs) else False
+    return None if not procs or any(p.exe is None for p in procs) else False
 
 
 def _under(path: str | None, root: str) -> bool:
@@ -100,32 +114,37 @@ def _under(path: str | None, root: str) -> bool:
 def users_of(copy: Copy, procs: list[Process]) -> tuple[bool | None, list[Process]]:
     """Processes that run from the project or environment a copy belongs to."""
     hits, unsure = [], False
-    shared = copy.root.endswith("/.local") or copy.root in ("/usr/local", "/usr", "/")
+    kind, root = RUNTIMES[copy.ecosystem], copy.root
+    shared = root.endswith("/.local") or root in ("/usr/local", "/usr", "/") or copy.ecosystem == "rubygems"
+    served = copy.ecosystem in ("composer", "wordpress") and any(_under(root, w) for w in WEB_ROOTS)
     for p in procs:
-        program = os.path.basename(p.args[0])
-        kind = r"(?:node|nodejs|bun|deno|npm|npx|next|vite)" if copy.ecosystem == "npm" else r"(?:python|pypy)"
-        named = re.match(kind, program) or re.match(kind, os.path.basename(p.exe or "")) or re.match(kind, p.name)
-        inside = any(_under(a, copy.root) for a in p.args[:4])
-        if copy.ecosystem == "npm":
-            if named and (inside or _under(p.cwd, copy.root)):
+        named = any(re.match(kind, os.path.basename(n)) for n in (p.args[0], p.exe or "", p.name))
+        inside = any(_under(a, root) for a in p.args[:4])
+        if shared:
+            unsure |= named  # any interpreter may load from a shared folder
+        elif copy.ecosystem == "pypi":
+            if (inside and (named or _under(p.args[0], root))) or _under(p.exe, root):
                 hits.append(p)
-            elif named and p.cwd is None:
+        elif named:
+            archive = copy.ecosystem == "maven" and any(root.rstrip("/") + "/" in a for a in p.args)
+            if inside or archive or served or _under(p.cwd, root):
+                hits.append(p)
+            elif p.cwd is None or copy.ecosystem in ("composer", "wordpress"):
                 unsure = True
-        elif not shared and (inside and (named or _under(p.args[0], copy.root)) or _under(p.exe, copy.root)):
-            hits.append(p)
-        elif shared and named:
-            unsure = True  # any interpreter may import from a shared folder
     return (True if hits else None if unsure else False), hits
 
 
 def _named(copy: Copy, p: Process) -> bool:
-    """The command line itself points at the package: node_modules/.bin/vite, or python -m name."""
-    paths = (copy.path + "/", os.path.join(os.path.dirname(copy.path), ".bin", copy.name))
+    """The command line itself points at the package: node_modules/.bin/vite, python -m name, java -jar x.jar."""
+    folder, link = copy.path + "/", os.path.join(os.path.dirname(copy.path), ".bin", copy.name)
+    if any(a.startswith(folder) or a in (link, copy.path) for a in p.args[:6]):
+        return True
     module = copy.name.replace("-", "_")
-    return any(a.startswith(paths[0]) or a == paths[1] for a in p.args[:4]) or (
-        copy.ecosystem == "pypi"
-        and any(x == "-m" and y.split(".")[0] == module for x, y in zip(p.args, p.args[1:], strict=False))
-    )
+    pairs = zip(p.args, p.args[1:], strict=False)
+    return copy.ecosystem == "pypi" and any(x == "-m" and y.split(".")[0] == module for x, y in pairs)
+
+
+# --- how to update it --------------------------------------------------------------------------------
 
 
 def _target(copy: Copy, component: Component) -> str:
@@ -143,40 +162,73 @@ def _target(copy: Copy, component: Component) -> str:
         return ""
 
 
-def _how_to_update(copy: Copy, target: str) -> str:
-    """The command of whatever manages this copy. Changing files behind a manager's back does not last."""
+def how_to_update(items: list[tuple[Copy, str]]) -> str:
+    """
+    The command of whatever manages these copies, which share one project or environment. Changing files behind
+    a manager's back does not last.
+    """
+    copy, target = items[0]
     root, quote = copy.root, shlex.quote
-    if m := re.search(r"/uv/tools/([^/]+)$", root):
-        return f"uv tool upgrade {quote(m[1])}   (needs {copy.name} {target} or later)"
-    if m := re.search(r"/pipx/venvs/([^/]+)$", root):
-        return f"pipx upgrade {quote(m[1])}   (needs {copy.name} {target} or later)"
+    wanted = {c.name.removeprefix("?:"): v for c, v in items}
+    listed = ", ".join(f"{n} {v}" for n, v in list(wanted.items())[:4]) + (", ..." if len(wanted) > 4 else "")
+    needs = "   " + t("(needs {packages} or later)", packages=listed)
+    names = " ".join(quote(n) for n in wanted)
+    if found := re.search(r"/uv/tools/([^/]+)$", root):
+        return f"uv tool upgrade {quote(found[1])}{needs}"
+    if found := re.search(r"/pipx/venvs/([^/]+)$", root):
+        return f"pipx upgrade {quote(found[1])}{needs}"
     if "/.cache/uv/" in root:
-        return (
-            f"a cached uvx environment: run the tool again as uvx <tool>@latest (needs {copy.name} {target} or later)"
-        )
+        return t("a cached uvx environment: run the tool again as uvx <tool>@latest") + needs
+    if copy.ecosystem == "wordpress":
+        kinds: dict[str, list[str]] = {}
+        for n in wanted:
+            kinds.setdefault(n.partition("/")[0], []).append(quote(n.partition("/")[2]))
+        parts = [f"wp {k} update {' '.join(v)}" if v[0] != "''" else "wp core update" for k, v in kinds.items()]
+        command = " && ".join(f"{p} --path={quote(root)}" for p in parts)
+        return f"{command}   " + t("or in the WordPress dashboard under Updates") + needs
     if copy.ecosystem == "npm" and root.endswith("/lib"):
-        package = copy.path.removeprefix(f"{root}/node_modules/").split("/node_modules/")[0]
-        wanted = f"{package}@{target}" if package == copy.name else f"{package}@latest"
-        return f"npm install -g --prefix {quote(os.path.dirname(root))} {quote(wanted)}"
+        tops = {c.path.removeprefix(f"{root}/node_modules/").split("/node_modules/")[0]: (c, v) for c, v in items}
+        wants = [f"{top}@{v}" if top == c.name and len(items) == 1 else f"{top}@latest" for top, (c, v) in tops.items()]
+        return f"npm install -g --prefix {quote(os.path.dirname(root))} {' '.join(map(quote, wants))}"
+    if copy.ecosystem == "pypi" and os.path.isdir(os.path.join(root, "conda-meta")):
+        return f"conda update -p {quote(root)} {names}{needs}"
     if owner := re.search(r"^/(?:home/[^/]+|root)/(\.(?!venv\b|local$)[^/]+(?:/[^/]+)?)", root):
-        return f"update the program that owns ~/{owner[1]} until it ships {copy.name} {target} or later"
+        return t("update the program that owns {folder}", folder=f"~/{owner[1]}") + needs
+    if copy.ecosystem == "maven":
+        return t("update the program that ships this file, or the dependency in its build") + needs
+    if copy.ecosystem == "composer":
+        return f"cd {quote(root)} && composer update {names} --with-dependencies{needs}"
+    if copy.ecosystem == "rubygems":
+        return f"gem update {names}   " + t("or bundle update in the project") + needs
     if copy.ecosystem == "pypi":
-        if os.path.isdir(os.path.join(root, "conda-meta")):
-            return f"conda update -p {quote(root)} {quote(copy.name)}   (needs {target} or later)"
         python = os.path.join(root, "bin", "python")
         python = quote(python) if os.path.exists(python) else "python3"
-        return f"{python} -m pip install {quote(f'{copy.name}>={target}')}"
+        return f"{python} -m pip install " + " ".join(quote(f"{n}>={v}") for n, v in wanted.items())
+    if len(wanted) > 1:
+        return f"cd {quote(root)} && npm audit fix{needs}"
     if copy.path.count("/node_modules/") > 1:
-        return f"cd {quote(root)} && npm ls {quote(copy.name)}   (update what brings it in, until {target} or later)"
+        return f"cd {quote(root)} && npm ls {quote(copy.name)}   " + t("then update what brings it in") + needs
     return f"cd {quote(root)} && npm install {quote(f'{copy.name}@{target}')}"
 
 
-def judge_copy(copy: Copy, component: Component, procs: list[Process]) -> Finding | None:
+# --- packages of a language --------------------------------------------------------------------------
+
+
+def _same_project(copy: Copy, component: Component) -> bool | None:
+    """A jar known only by its file name: do its classes live where this group keeps them? None: cannot tell."""
+    group = component.name.split(":")[0].split(".")
+    if not copy.repos or len(group) < 2:
+        return None
+    return "/".join(group[:2]) in copy.repos
+
+
+def judge_copy(copy: Copy, component: Component, m: Machine) -> Finding | None:
     if not machine.read_version(copy):
         return None
-    f = Finding(copy.name, copy.path, copy.version or "?", "unknown", kind=copy.ecosystem)
+    f = Finding(copy.name.removeprefix("?:"), copy.path, copy.version or "?", "unknown", kind=copy.ecosystem,
+                image=m.image, root=copy.root)  # fmt: skip
     if copy.version is None:
-        f.why = "its version could not be read"
+        f.why = t("its version could not be read")
         return f
     hit, failed = copy.version in component.exact, component.unreadable
     for constraints in component.ranges:
@@ -184,27 +236,71 @@ def judge_copy(copy: Copy, component: Component, procs: list[Process]) -> Findin
             hit = hit or satisfies(copy.ecosystem, copy.version, constraints)
         except BadVersion:
             failed = True
-    if hit:
-        running, users = users_of(copy, procs)
+    guess = _same_project(copy, component) if copy.name.startswith("?:") else True
+    if guess is False:
+        return None
+    if hit and guess is None:
+        f.why = t("the file name fits {name}, but nothing in the file confirms it", name=component.name)
+    elif hit:
+        running, users = m.users_of(copy)
         f.state, f.running, f.pids = "vulnerable", running, [p.pid for p in users]
         f.network = _network(users)
         f.target = _target(copy, component)
-        f.fix = _how_to_update(copy, f.target) if f.target else ""
-        f.why = "version is in the affected range"
+        f.fix = how_to_update([(copy, f.target)]) if f.target else ""
+        f.why = t("version is in the affected range")
+        if m.image:
+            _in_image(f, m)
+            return f
         named = [p for p in users if _named(copy, p)]
         if named:
             f.pids, f.network = [p.pid for p in named], _network(named)
         elif users and machine.only_for_development(copy):
             f.running, f.pids, f.network = False, [], None
-            f.why += "; a program of this project is running, but this package is only for its development"
+            f.why += "; " + t("a program of this project is running, but this package is only for its development")
         elif users:
             f.sure = False
-            f.why += "; a program of the same project is running and may load it"
+            f.why += "; " + t("a program of the same project is running and may load it")
     elif failed or not (component.ranges or component.exact):
-        f.why = "the affected versions could not be compared"
+        f.why = t("the affected versions could not be compared")
     else:
-        f.state, f.why = "fixed", "version is outside the affected range"
+        f.state, f.why = "fixed", t("version is outside the affected range")
     return f
+
+
+def vulnerable(copy: Copy, target: str, m: Machine, why: str) -> Finding:
+    """A copy that a source calls insecure by its version alone."""
+    running, users = m.users_of(copy)
+    f = Finding(copy.name, copy.path, copy.version or "?", "vulnerable", running, _network(users), why,
+                how_to_update([(copy, target)]) if target else "", [p.pid for p in users], copy.ecosystem, target,
+                sure=False, image=m.image, root=copy.root)  # fmt: skip
+    if m.image:
+        _in_image(f, m)
+    return f
+
+
+def copies_of(component: Component, inventory: Inventory) -> list[Copy]:
+    found = list(inventory.copies.get((component.ecosystem, component.name), []))
+    if component.ecosystem == "maven":
+        found += inventory.copies.get(("maven", "?:" + component.name.split(":")[-1]), [])
+    return found
+
+
+def judge_fresh(copy: Copy, component: Component, relation: str, m: Machine) -> Finding | None:
+    """A copy judged by the CVE record alone. A shared name is worth a look, never a verdict."""
+    f = judge_copy(copy, component, m)
+    if f is None or relation == fresh.OTHER:
+        return None
+    if relation == fresh.CONFIRMED:
+        f.why += "; " + t("taken from the CVE record, because the package databases do not list it yet")
+    elif f.state == "fixed":
+        return None
+    else:
+        f.state, f.fix, f.target = "unknown", "", ""
+        f.why = t("the CVE record gives this name and version, but nothing confirms that it is the same project")
+    return f
+
+
+# --- packages of the system --------------------------------------------------------------------------
 
 
 def package_users(entry: Installed, procs: list[Process]) -> tuple[bool | None, list[Process]]:
@@ -223,52 +319,80 @@ def package_users(entry: Installed, procs: list[Process]) -> tuple[bool | None, 
     return (True if hits else None if unsure else False), hits
 
 
+def _state(entry: Installed, status: Status | None, tracker: Tracker | None, f: Finding) -> bool:
+    """Fill in state, reason and fix. False: there is nothing more to find out about this package."""
+    distribution, scheme = (tracker.distribution, tracker.scheme) if tracker else ("Ubuntu", "dpkg")
+    if status is None:
+        f.why = t("{distribution} has not said anything about this one yet", distribution=distribution)
+        return False
+    if tracker and not tracker.is_own_version(entry.source, entry.version):
+        f.why = t(
+            "this build is not from {distribution}, so its security data does not apply", distribution=distribution
+        )
+        return False
+    if status.state == "not-vulnerable":
+        f.state, f.why = "fixed", t("{distribution} says this release is not affected", distribution=distribution)
+        f.why += f" ({status.note})" if status.note else ""
+        return False
+    if status.state == "vulnerable":
+        f.state, f.why = "vulnerable", t("no fix from {distribution} yet", distribution=distribution)
+        f.why += f" ({t(status.note)})" if status.note else ""
+        return True
+    if status.state != "fixed":
+        f.why = t("{distribution} has not decided yet whether this is affected", distribution=distribution)
+        return False
+    try:
+        old = satisfies(scheme, entry.version, [("<", status.version)])
+    except BadVersion:
+        f.why = t("the fixed version could not be compared ({version})", version=status.version)
+        return False
+    if not old:
+        f.state, f.why = "fixed", t("has the fix from {version}", version=status.version)
+        return True
+    f.state, f.why, f.target = "vulnerable", t("fixed in {version}", version=status.version), status.version
+    command = "apk upgrade " if scheme == "apk" else "sudo apt update && sudo apt install --only-upgrade "
+    f.fix = command + " ".join(map(shlex.quote, entry.binaries))
+    if status.pro:
+        f.pro = True
+        f.why += " " + t("(only with Ubuntu Pro)")
+        f.fix = t("sudo pro attach (free for personal use), then: {command}", command=f.fix)
+    return True
+
+
+def _in_image(f: Finding, m: Machine) -> None:
+    """An image is replaced, not repaired. Only the container is seen running, not each program in it."""
+    f.running, f.sure, f.network = m.in_use, False, m.exposed if m.in_use else None
+    if f.fix:
+        f.fix = image_fix(m.image)
+    if m.in_use:
+        f.why += "; " + t("a container of this image is running")
+
+
+def image_fix(image: str) -> str:
+    return t("docker pull {image}, then recreate its containers; for an image you build yourself: docker build --pull",
+             image=shlex.quote(image))  # fmt: skip
+
+
 def judge_package(entry: Installed, status: Status | None, m: Machine, usage: bool = True) -> Finding:
     names = " ".join(b.split(":")[0] for b in dict.fromkeys(entry.binaries))
-    f = Finding(entry.source, f"Ubuntu package ({names if len(names) < 90 else names[:87] + '...'})",
-                entry.version, "unknown", kind="ubuntu")  # fmt: skip
-    if status is None:
-        f.why = "Ubuntu has not said anything about this one yet"
+    names = names if len(names) < 90 else names[:87] + "..."
+    f = Finding(entry.source, t("system package ({names})", names=names), entry.version, "unknown", kind="system")
+    f.image = m.image
+    if not _state(entry, status, m.tracker, f) or not usage and not m.image:
         return f
-    if m.tracker and not m.tracker.is_ubuntu_version(entry.source, entry.version):
-        f.why = "this build does not come from Ubuntu's archive, so Ubuntu's answer does not apply to it"
-        return f
-    if status.state == "not-vulnerable":
-        f.state, f.why = (
-            "fixed",
-            "Ubuntu says this release is not affected" + (f" ({status.note})" * bool(status.note)),
-        )
-        return f
-    if status.state == "fixed":
-        try:
-            old = satisfies("ubuntu", entry.version, [("<", status.version)])
-        except BadVersion:
-            f.why = f"Ubuntu's fixed version could not be compared ({status.version})"
-            return f
-        f.state, f.why = (
-            ("vulnerable", f"fixed in {status.version}") if old else ("fixed", f"has the fix from {status.version}")
-        )
-        if old:
-            f.fix = "sudo apt update && sudo apt install --only-upgrade " + " ".join(map(shlex.quote, entry.binaries))
-            if status.pro:
-                f.why += " (Ubuntu Pro only)"
-                f.fix = f"sudo pro attach (free for personal use), then: {f.fix}"
-    elif status.state == "vulnerable":
-        f.state, f.why = "vulnerable", "no fix from Ubuntu yet" + (f": {status.note}" if status.note else "")
-    else:
-        f.why = "Ubuntu has not decided yet whether this is affected"
-        return f
-    if not usage:
+    if m.image:
+        if f.state == "vulnerable":
+            _in_image(f, m)
         return f
     f.running, users = package_users(entry, m.procs)
     f.pids, f.network = [p.pid for p in users], _network(users)
-    if f.state == "fixed":
+    if f.state == "fixed" and status:
         since = fixed_since(entry, status.version, m)
         stale = [p for p in users if since and p.started < since]
         if stale:
             f.state, f.pids = "stale", [p.pid for p in stale]
-            f.why += ", but these processes started before that upgrade and may still use the old code"
-            f.fix = "restart: " + ", ".join(sorted({p.name for p in stale}))
+            f.why += "; " + t("these processes started before that upgrade and may still use the old code")
+            f.fix = t("restart: {names}", names=", ".join(sorted({p.name for p in stale})))
     return f
 
 
@@ -277,7 +401,7 @@ def fixed_since(entry: Installed, fixed: str, m: Machine) -> float | None:
     for binary in entry.binaries:
         for when, old, new in m.upgrades.get(binary.split(":")[0], []):
             try:
-                if satisfies("ubuntu", old, [("<", fixed)]) and satisfies("ubuntu", new, [(">=", fixed)]):
+                if satisfies("dpkg", old, [("<", fixed)]) and satisfies("dpkg", new, [(">=", fixed)]):
                     return when
             except BadVersion:
                 continue
@@ -285,12 +409,12 @@ def fixed_since(entry: Installed, fixed: str, m: Machine) -> float | None:
 
 
 def judge_kernel(record: Record, m: Machine, answers: dict[str, Status]) -> Finding:
-    f = Finding("Linux kernel", "running now", m.kernel, "unknown", running=True, kind="kernel")
+    f = Finding(t("Linux kernel"), t("running now"), m.kernel, "unknown", running=True, kind="kernel")
     entry = machine.kernel_package(m.kernel, m.packages or {})
     if entry:
-        found = judge_package(entry, answers.get(entry.source), m)
-        f.state, f.why = "fixed" if found.state == "stale" else found.state, f"{entry.source}: {found.why}"
-        f.fix = "sudo apt update && sudo apt full-upgrade, then reboot" if f.state == "vulnerable" and found.fix else ""
+        found = judge_package(entry, answers.get(entry.source), m, usage=False)
+        f.state, f.why, f.target = found.state, f"{entry.source}: {found.why}", found.target
+        f.fix = t("sudo apt update && sudo apt full-upgrade, then reboot") if found.fix else ""
         return f
     try:
         answer = kernel_status(m.kernel, record.kernel)
@@ -298,20 +422,20 @@ def judge_kernel(record: Record, m: Machine, answers: dict[str, Status]) -> Find
         answer = None
     wsl = "microsoft" in m.kernel.lower()
     if answer == "unaffected":
-        f.state, f.why = "fixed", "outside the affected kernel versions of the CVE record"
+        f.state, f.why = "fixed", t("outside the affected kernel versions of the CVE record")
     elif answer == "affected" and record.kernel_official:
-        f.state, f.why = "vulnerable", "in the affected kernel versions of the CVE record"
-        f.fix = "in Windows: wsl --update, then wsl --shutdown" if wsl else "install a newer kernel and reboot"
+        f.state, f.why = "vulnerable", t("in the affected kernel versions of the CVE record")
+        f.fix = t("in Windows: wsl --update, then wsl --shutdown") if wsl else t("install a newer kernel and reboot")
     elif answer == "affected":
-        f.why = "in the affected range, but that range ignores fixes in stable kernels"
+        f.why = t("in the affected range, but that range ignores fixes in stable kernels")
     else:
-        f.why = "the record has no kernel version range that can be compared"
+        f.why = t("the record has no kernel version range that can be compared")
     if wsl:
-        f.why += "; this is the WSL kernel, which Ubuntu does not maintain"
+        f.why += "; " + t("this is the WSL kernel, which comes from Microsoft")
     return f
 
 
-def _unmanaged(names: set[str], m: Machine) -> list[str]:
+def _unmanaged(names: set[str]) -> list[str]:
     """Programs with the affected name that no package manager owns."""
     out = []
     places = os.pathsep.join([os.environ.get("PATH", ""), "/usr/local/sbin", "/usr/local/bin", "/usr/sbin"])
@@ -322,86 +446,119 @@ def _unmanaged(names: set[str], m: Machine) -> list[str]:
     return out
 
 
-def ubuntu_answers(record: Record, m: Machine) -> dict[str, Status]:
-    """Ubuntu's status per source package; the page of the single CVE wins, because it is newer."""
+def tracker_answers(record: Record, m: Machine) -> dict[str, Status]:
+    """The distribution's status per source package. Ubuntu's page of the single CVE wins, because it is newer."""
     answers = {}
     if m.tracker and record.cve:
         for name in m.tracker.tracked(record.cve):
             if status := m.tracker.status(name, record.cve):
                 answers[name] = status
-    if record.ubuntu and m.codename:
-        page = from_page(record.ubuntu, m.codename)
+    if record.ubuntu and m.system and m.system[0] == "ubuntu":
+        page = from_page(record.ubuntu, m.system[1])
         answers |= {n: s for n, s in page.items() if n not in answers or s.state != "fixed" or s.version}
     return answers
+
+
+# --- one vulnerability -------------------------------------------------------------------------------
 
 
 def judge(record: Record, m: Machine) -> Report:
     report = Report()
     # OSV lists the kernel as a package of its own ecosystem; it is judged below as what is running.
     components = [c for c in record.components.values() if c.ecosystem.lower() != "linux"]
-    answers = ubuntu_answers(record, m)
-    names = {c.name.rsplit("/", 1)[-1].lower() for c in components}
-    names |= {p.lower() for p in record.bare_products}
+    answers = tracker_answers(record, m)
+    names = {re.split(r"[/:]", c.name)[-1].lower() for c in components} | {p.lower() for p in record.bare_products}
     is_kernel = bool(record.kernel) or "linux" in answers
+    here = [c for c in components if c.ecosystem in ON_DISK]
 
-    # 1. language packages
-    here = [c for c in components if c.ecosystem in ("npm", "pypi")]
+    for component in here:
+        for copy in copies_of(component, m.inventory):
+            if finding := judge_copy(copy, component, m):
+                report.findings.append(finding)
     if here:
-        for component in here:
-            for copy in m.inventory.copies.get((component.ecosystem, component.name), []):
-                if finding := judge_copy(copy, component, m.procs):
-                    report.findings.append(finding)
-        labels = ", ".join(f"{c.name} ({c.ecosystem})" for c in here)
-        report.scope.append(f"installed copies of {labels} under {', '.join(m.inventory.roots)}")
-        if not m.inventory.complete:
-            report.gaps.append("the disk search ran out of time; use --path for one folder, or raise --budget")
-        if m.inventory.skipped_mounts:
-            report.gaps.append(f"not searched, because they are network or foreign disks: "
-                               f"{', '.join(m.inventory.skipped_mounts[:4])}")  # fmt: skip
+        labels = ", ".join(f"{c.name} ({c.ecosystem})" for c in here[:8]) + (", ..." if len(here) > 8 else "")
+        report.scope.append(t("installed copies of {names} under {folders}", names=labels,
+                              folders=", ".join(m.inventory.roots)))  # fmt: skip
+        report.gaps += inventory_gaps(m.inventory)
         if m.inventory.unreadable:
-            report.scope.append(f"{m.inventory.unreadable} folders could not be opened (they belong to someone else)")
+            report.scope.append(t("{count} folders could not be opened (they belong to someone else)",
+                                  count=m.inventory.unreadable))  # fmt: skip
+    _judge_system(report, m, answers, names, is_kernel)
+    if is_kernel:
+        report.findings.append(judge_kernel(record, m, answers))
+        report.scope.append(t("the running kernel"))
 
-    # 2. Ubuntu packages
-    if m.packages is None or m.codename is None:
-        report.gaps.append("this is not Ubuntu; packages of other distributions are not checked yet")
-    elif m.tracker is None and not record.ubuntu:
-        report.gaps.append("Ubuntu's security data could not be loaded, so system packages were not checked")
+    if other := sorted({f"{c.name} ({c.ecosystem})" for c in components if c.ecosystem not in ON_DISK}):
+        report.gaps.append(t("cannot look for {names}", names=", ".join(other[:6])))
+    matched = False
+    if not components and record.raw:
+        # Too new for the package databases, but the CVE record may name something that is installed.
+        for component, copies, relation in fresh.match(record.raw, fresh.by_name(m.inventory), m.inventory):
+            report.findings += [f for c in copies if (f := judge_fresh(c, component, relation, m))]
+            matched |= relation == fresh.CONFIRMED
+            if relation == fresh.OTHER:
+                report.scope.append(t("{name} here is another project of that name",
+                                      name=f"{component.name} ({component.ecosystem})"))  # fmt: skip
+    if not (components or answers or is_kernel or matched):
+        products = ", ".join(record.products[:4]) or t("the affected product")
+        report.gaps.append(t("cannot look for {names}", names=products))
+    if m.packages is not None:
+        programs = {n for n in names | set(answers) if re.fullmatch(r"[a-z0-9][a-z0-9+._-]{1,30}", n)}
+        for path in _unmanaged(programs - {c.name for c in here}):
+            report.gaps.append(
+                t("{path} was not installed by a package manager; check its version yourself", path=path)
+            )
+    report.findings.sort(key=lambda f: ORDER.index(f.verdict))
+    return report
+
+
+def judge_image(record: Record, m: Machine, report: Report) -> None:
+    """One container image. Only what matters is added to the report."""
+    components = [c for c in record.components.values() if c.ecosystem in ON_DISK]
+    found = [f for c in components for x in copies_of(c, m.inventory) if (f := judge_copy(x, c, m))]
+    if not record.components and record.raw:
+        for component, copies, relation in fresh.match(record.raw, fresh.by_name(m.inventory), m.inventory):
+            found += [f for c in copies if (f := judge_fresh(c, component, relation, m))]
+    answers = tracker_answers(record, m)
+    for source in sorted(answers.keys() & (m.packages or {}).keys()):
+        found += [judge_package(e, answers[source], m) for e in m.packages[source]
+                  if not machine.is_kernel(e) and not machine.is_kernel_side_package(e)]  # fmt: skip
+    report.findings += [f for f in found if f.state != "fixed"]
+    report.findings.sort(key=lambda f: ORDER.index(f.verdict))
+    report.scope.append(t("the container image {name}", name=m.image))
+    report.gaps += [f"{m.image}: {e}" for e in m.errors]
+
+
+def inventory_gaps(inventory: Inventory) -> list[str]:
+    out = []
+    if not inventory.complete:
+        out.append(t("the disk search ran out of time; use --path for one folder, or raise --budget"))
+    if inventory.skipped_mounts:
+        out.append(t("not searched, because they are network or foreign disks: {names}",
+                     names=", ".join(inventory.skipped_mounts[:4])))  # fmt: skip
+    return out
+
+
+def _judge_system(report: Report, m: Machine, answers: dict[str, Status], names: set[str], is_kernel: bool) -> None:
+    if m.packages is None or m.system is None or m.system[0] not in trackers.SUPPORTED:
+        report.gaps.append(t("system packages of this distribution are not checked yet; Ubuntu, Debian and Alpine are"))
+    elif m.tracker is None and not answers:
+        report.gaps.append(
+            t("the distribution's security data could not be loaded, so system packages were not checked")
+        )
     elif answers:
         for source in sorted(answers.keys() & m.packages.keys()):
             for entry in m.packages[source]:
                 if is_kernel and machine.is_kernel_side_package(entry):
-                    report.scope.append(f"{source} {entry.version}: only headers or tools, not a kernel")
-                    continue
-                if is_kernel and machine.is_kernel(entry):
-                    continue  # the running kernel is judged below
-                report.findings.append(judge_package(entry, answers[source], m))
+                    label = f"{source} {entry.version}"
+                    report.scope.append(t("{name}: only headers or tools, not a kernel", name=label))
+                elif not (is_kernel and machine.is_kernel(entry)):  # the running kernel is judged on its own
+                    report.findings.append(judge_package(entry, answers[source], m))
         listed = sorted(answers)
-        report.scope.append(f"Ubuntu packages: {', '.join(listed[:8])}{', ...' if len(listed) > 8 else ''}")
+        shown = ", ".join(listed[:8]) + (", ..." if len(listed) > 8 else "")
+        report.scope.append(t("system packages: {names}", names=shown))
     else:
-        # Too new for Ubuntu's data: a package of the same name may well be affected.
+        # Too new for the distribution's data: a package of the same name may well be affected.
         for name in sorted(names):
-            for source in sorted({name, f"node-{name}", f"python-{name}"} & m.packages.keys()):
+            for source in sorted({name, f"node-{name}", f"python-{name}", f"ruby-{name}"} & m.packages.keys()):
                 report.findings += [judge_package(entry, None, m) for entry in m.packages[source]]
-
-    # 3. the kernel
-    if is_kernel:
-        report.findings.append(judge_kernel(record, m, answers))
-        report.scope.append("the running kernel")
-
-    # 4. what this tool cannot look for
-    if other := sorted({f"{c.name} ({c.ecosystem})" for c in components} - {f"{c.name} ({c.ecosystem})" for c in here}):
-        report.gaps.append(f"cannot look for {', '.join(other[:6])}")
-    if not components and record.raw:
-        # Too new for the package databases, but the CVE record may name something that is installed.
-        for component, copies, relation in fresh.match(record.raw, fresh.by_name(m.inventory), m.inventory):
-            report.findings += [f for c in copies if (f := judge_fresh(c, component, relation, m.procs))]
-            if relation == fresh.OTHER:
-                report.scope.append(f"{component.name} ({component.ecosystem}) here is another project of that name")
-    if not (components or answers or is_kernel):
-        report.gaps.append(f"cannot look for {', '.join(record.products[:4]) or 'the affected product'}")
-    if m.packages is not None:
-        programs = {n for n in names | set(answers) if re.fullmatch(r"[a-z0-9][a-z0-9+._-]{1,30}", n)}
-        for path in _unmanaged(programs - {c.name for c in here}, m):
-            report.gaps.append(f"{path} was not installed by a package manager; check its version yourself")
-    report.findings.sort(key=lambda f: ORDER.index(f.verdict))
-    return report

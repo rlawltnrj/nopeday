@@ -5,29 +5,16 @@ import lzma
 import zipfile
 
 import pytest
+from conftest import Fake
 
-from nopeday import advise, cli, fresh, judge, machine, scan, schedule
+from nopeday import advise, cli, fresh, judge, machine, report, scan, schedule
 from nopeday.net import Client, SourceError
+from nopeday.packages import Copy
 from nopeday.record import Collector, Component, Record, Text, workaround_section
 from nopeday.ubuntu import Status, Tracker, from_page
 from nopeday.versions import BadVersion, cmp_dpkg, cmp_semver, kernel_status, parse_range, satisfies
 
 CVE = "CVE-2030-1111"
-
-
-class Fake(Client):
-    """Answers from a dict; everything else is a 404. An exception as a value is raised."""
-
-    def __init__(self, pages):
-        super().__init__()
-        self.pages = pages
-
-    def fetch(self, url, ttl=0, timeout=None):
-        self.log.append(url)
-        page = next((v for k, v in self.pages.items() if k in url), None)
-        if isinstance(page, Exception):
-            raise page
-        return page if isinstance(page, bytes) or page is None else json.dumps(page).encode()
 
 
 def advisory(name="demo", rng=">= 1.0.0, < 1.2.0", eco="npm", **more):
@@ -49,7 +36,7 @@ def install_npm(root, name, version, dev=None):
 def box(root=None, procs=(), **more):
     inv = machine.inventory([str(root)]) if root else machine.Inventory()
     return judge.Machine(
-        inv, list(procs), more.pop("packages", {}), "noble", more.pop("kernel", "6.8.0-1-generic"), **more
+        inv, list(procs), more.pop("packages", {}), ("ubuntu", "noble"), more.pop("kernel", "6.8.0-1-generic"), **more
     )
 
 
@@ -298,8 +285,7 @@ def test_tracker_reads_the_file_and_rejects_garbage():
 # --- the unattended scan
 
 
-def test_scan_reports_only_what_is_installed_and_sends_no_names(tmp_path, no_dpkg, monkeypatch):
-    monkeypatch.setattr(machine, "foreign_updates", lambda: [])
+def test_scan_reports_only_what_is_installed_and_sends_no_names(tmp_path, no_dpkg):
     install_npm(tmp_path, "demo", "1.1.0")
     install_npm(tmp_path, "secret-internal-package", "1.0.0")
     t = tracker({CVE: {"status": "vulnerable"}, "CVE-2001-0001": {"status": "vulnerable"}})
@@ -307,15 +293,14 @@ def test_scan_reports_only_what_is_installed_and_sends_no_names(tmp_path, no_dpk
     m = box(tmp_path, packages=package(), tracker=t)
     client = Fake({"ecosystem=npm": [advisory(), advisory(name="absent", ghsa_id="GHSA-5555-3333-4444")],
                    "ecosystem=pip": [], "known_exploited": {"vulnerabilities": []}})  # fmt: skip
-    result = scan.scan(client, m, 7, dt.date(2030, 1, 3))
-    assert {(h.finding.what, h.finding.kind) for h in result.hits} == {("demo", "npm"), ("demo", "ubuntu")}
+    result = scan.scan(client, m, 7, today=dt.date(2030, 1, 3))
+    assert {(h.finding.what, h.finding.kind) for h in result.hits} == {("demo", "npm"), ("demo", "system")}
     assert result.older_unfixed == 1
     assert not any("secret-internal" in u or "demo" in u for u in client.log)
 
 
-def test_scan_says_when_a_list_could_not_be_read(monkeypatch):
-    monkeypatch.setattr(machine, "foreign_updates", lambda: [])
-    result = scan.scan(Fake({"": SourceError("down")}), box(tracker=Tracker("now")), 7, dt.date(2030, 1, 3))
+def test_scan_says_when_a_list_could_not_be_read():
+    result = scan.scan(Fake({"": SourceError("down")}), box(tracker=Tracker("now")), 7, today=dt.date(2030, 1, 3))
     assert len(result.gaps) >= 3
 
 
@@ -411,12 +396,11 @@ def kernels():
                       machine.Installed("linux", "1.0-0", ["linux-modules-6.8.0-0-generic"])]}  # fmt: skip
 
 
-def test_scan_judges_the_running_kernel_only(monkeypatch, no_dpkg):
-    monkeypatch.setattr(machine, "foreign_updates", lambda: [])
+def test_scan_judges_the_running_kernel_only(no_dpkg):
     t = tracker({CVE: {"status": "fixed", "source_fixed_version": "1.0-2"}}, source="linux")
     t.packages["linux"]["source_versions"]["1.0-0"] = {}
     m = box(None, packages=kernels(), tracker=t, kernel="6.8.0-1-generic")
-    result = scan.scan(Fake({"advisories": []}), m, 7, dt.date(2030, 1, 3))
+    result = scan.scan(Fake({"advisories": []}), m, 7, today=dt.date(2030, 1, 3))
     assert [(h.finding.kind, h.finding.running, h.finding.version) for h in result.hits] == [("kernel", True, "1.0-1")]
     assert "reboot" in result.hits[0].finding.fix and any("not running" in n for n in result.notes)
     record = Collector(Fake({}), t).collect(CVE)
@@ -430,10 +414,9 @@ def test_osvs_kernel_entry_is_not_something_unchecked(no_dpkg):
     assert judge.judge(Collector(Fake({"osv.dev": osv}), t).collect(CVE), m).verdict == judge.FIXED
 
 
-def test_scan_names_packages_it_cannot_judge(monkeypatch, no_dpkg):
-    monkeypatch.setattr(machine, "foreign_updates", lambda: [])
+def test_scan_names_packages_it_cannot_judge(no_dpkg):
     m = box(None, packages=package("9-vendor"), tracker=tracker({CVE: {"status": "vulnerable"}}))
-    result = scan.scan(Fake({"advisories": []}), m, 7, dt.date(2030, 1, 3))
+    result = scan.scan(Fake({"advisories": []}), m, 7, today=dt.date(2030, 1, 3))
     assert not result.hits and any("demo 9-vendor" in g for g in result.gaps)
 
 
@@ -449,8 +432,16 @@ def test_scan_names_packages_it_cannot_judge(monkeypatch, no_dpkg):
     ("pypi", "/home/u/app; rm -rf x/.venv", "x", "python3 -m pip install 'demo>=1.2.0'"),
     ("npm", "/srv/a b", "node_modules/demo", "cd '/srv/a b' && npm install demo@1.2.0")])  # fmt: skip
 def test_update_commands(eco, root, inside, expected):
-    assert judge._how_to_update(machine.Copy(eco, "demo", f"{root}/{inside}", root, "1.0"), "1.2.0").startswith(
-        expected
+    copy = Copy(eco, "demo", f"{root}/{inside}", root, "1.0")
+    assert judge.how_to_update([(copy, "1.2.0")]).startswith(expected)
+
+
+def test_one_command_for_a_whole_project():
+    copies = [(Copy("npm", n, f"/srv/a/node_modules/{n}", "/srv/a", "1.0"), "2.0") for n in ("x", "y")]
+    assert judge.how_to_update(copies) == "cd /srv/a && npm audit fix   (needs x 2.0, y 2.0 or later)"
+    site = [(Copy("wordpress", n, "/p", "/var/www", "1.0"), "2.0") for n in ("plugin/a", "plugin/b", "theme/c")]
+    assert judge.how_to_update(site).startswith(
+        "wp plugin update a b --path=/var/www && wp theme update c --path=/var/www"
     )
 
 
@@ -484,16 +475,17 @@ def test_advice_needs_a_way_back_and_evidence():
 def test_one_fix_line_must_cover_every_cve_in_it(capsys):
     # Seen on real data: four CVEs of one package, the first fixed in 1.11.0, another only in 1.11.2.
     def hit(cve, target):
-        return scan.Hit([cve], "t", "high", "", None, judge.Finding("demo", "/x", "1.9.0", "vulnerable", kind="npm", target=target,
-                                                                     fix=target and f"install {target}"))  # fmt: skip
+        f = judge.Finding("demo", "/srv/a/node_modules/demo", "1.9.0", "vulnerable", kind="npm", root="/srv/a", target=target,
+                          fix=target and "yes")  # fmt: skip
+        return scan.Hit([cve], "t", "high", "", None, f)
 
-    cli._block([hit("CVE-1", "1.9.2"), hit("CVE-2", "1.10.0"), hit("CVE-3", "1.9.9"), hit("CVE-4", "")])
+    report._block([hit("CVE-1", "1.9.2"), hit("CVE-2", "1.10.0"), hit("CVE-3", "1.9.9"), hit("CVE-4", "")])
     out = capsys.readouterr().out
-    assert "fix: install 1.10.0" in out and "does not fix CVE-4" in out
+    assert "npm install demo@1.10.0" in out and "no fixed version yet for CVE-4" in out
 
 
 def test_public_text_cannot_control_the_terminal():
-    assert cli.clean("a\x1b[2Jb\u202ec\r\nd") == "a [2Jb c \nd"
+    assert report.clean("a\x1b[2Jb\u202ec\r\nd") == "a [2Jb c \nd"
 
 
 def test_schedule_is_only_shown_by_default(tmp_path, monkeypatch, capsys):

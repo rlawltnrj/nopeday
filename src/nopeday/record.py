@@ -12,7 +12,9 @@ from .ubuntu import Tracker
 from .versions import BadVersion, Constraint, parse_range
 
 ID = re.compile(r"CVE-\d{4}-\d{4,19}|GHSA(?:-[23456789cfghjmpqrvwx]{4}){3}", re.IGNORECASE)
-ECOSYSTEMS = {"npm": "npm", "pypi": "pypi", "pip": "pypi"}
+ECOSYSTEMS = {"npm": "npm", "wordpress": "wordpress", "pypi": "pypi", "pip": "pypi", "composer": "composer", "packagist": "composer",
+              "maven": "maven", "rubygems": "rubygems"}  # fmt: skip
+ON_DISK = frozenset({*ECOSYSTEMS.values(), "wordpress"})  # what machine.inventory can find
 _REPO_ADVISORY = re.compile(
     r"https://github\.com/([A-Za-z0-9-]+/[\w.-]+)/security/advisories/(GHSA(?:-[0-9a-z]{4}){3})"
 )
@@ -61,6 +63,7 @@ class Record:
     stopgaps: list[Text] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
     rejected: bool = False
+    malicious: bool = False  # the package itself is the attack
 
     @property
     def found(self) -> bool:
@@ -68,7 +71,36 @@ class Record:
 
 
 def norm(ecosystem: str, name: str) -> str:
-    return re.sub(r"[-_.]+", "-", name).lower() if ecosystem == "pypi" else name
+    if ecosystem == "pypi":
+        return re.sub(r"[-_.]+", "-", name).lower()
+    return name.lower() if ecosystem == "composer" else name
+
+
+def ranges(product: dict[str, Any]) -> tuple[list[list[Constraint]], bool]:
+    """(affected ranges, whether every entry could be read)."""
+    out: list[list[Constraint]] = []
+    clear = True
+    for v in product.get("versions") or []:
+        if not isinstance(v, dict) or v.get("status", "affected") != "affected":
+            continue
+        start = str(v.get("version") or "").strip()
+        end = next(
+            ((op, str(v[k]).strip()) for k, op in (("lessThan", "<"), ("lessThanOrEqual", "<=")) if v.get(k)), None
+        )
+        try:
+            if re.search(r"[<>=]", start):
+                out.append(parse_range(start))
+            elif v.get("versionType") == "git" or start.lower() in ("n/a", "unspecified", "") and not end:
+                clear = False
+            else:
+                low = [] if start in ("0", "*", "", "n/a", "unspecified") else [(">=" if end else "=", start)]
+                high = [end] if end and end[1] != "*" else []
+                out.append([*low, *high])
+        except BadVersion:
+            clear = False
+    if product.get("defaultStatus") == "affected" and not out:
+        clear = False
+    return out, clear and bool(out)
 
 
 def _list(value: Any) -> list[Any]:
@@ -94,6 +126,19 @@ def workaround_section(markdown: str) -> str | None:
         if text and not (none and len(text) < 200):
             return text[:4000]
     return None
+
+
+def _own_ranges(record: Record, component: Component) -> list[list[Constraint]]:
+    """The versions the CVE record itself gives for this package."""
+    products = record.raw.get("affected") or []
+    last = re.split(r"[/:]", component.name)[-1].lower()
+    for product in products:
+        labels = {str(product.get(k) or "").lower() for k in ("packageName", "product")}
+        if {component.name.lower(), last} & (labels | {norm("pypi", x) for x in labels}) or len(products) == 1:
+            spans, clear = ranges(product)
+            if clear:
+                return spans
+    return []
 
 
 class Collector:
@@ -145,9 +190,13 @@ class Collector:
         if data.get("withdrawn"):
             return
         ident = str(data.get("id") or "OSV")
+        record.malicious |= ident.startswith("MAL-")
         for affected in _list(data.get("affected")):
             package = affected.get("package") if isinstance(affected.get("package"), dict) else {}
             eco, name = str(package.get("ecosystem") or ""), str(package.get("name") or "")
+            if eco.startswith("WordPress"):
+                kind = eco.partition(":")[2].lower()
+                eco, name = "wordpress", f"{kind}/{name}" if kind in ("plugin", "theme") else "core"
             if not name or ":" in eco or eco in ("Debian", "Ubuntu", "GIT"):
                 continue  # distributions are read from their own tracker
             comp = self._component(record, eco, name, ident)
@@ -169,6 +218,23 @@ class Collector:
                     comp.ranges.append(current)
             if isinstance(affected.get("versions"), list):
                 comp.exact |= {str(v) for v in affected["versions"]}
+
+    def _alias(self, record: Record, data: dict) -> None:
+        """
+        One advisory can cover several CVEs that were fixed in different versions. Its range is then the range
+        of all of them together, so the CVE's own record decides, if it can be read.
+        """
+        names = {str(a) for a in data.get("aliases") or [] if str(a).startswith("CVE-")}
+        if not record.cve or names <= {record.cve}:
+            self._osv(record, data)
+            return
+        shared = Record(record.id)
+        self._osv(shared, data)
+        for key, component in shared.components.items():
+            own = _own_ranges(record, component)
+            if own:
+                component.ranges, component.exact = own, set()
+            record.components.setdefault(key, component)
 
     def _cve(self, record: Record, data: dict) -> None:
         meta = data.get("cveMetadata") if isinstance(data.get("cveMetadata"), dict) else {}
@@ -265,7 +331,7 @@ class Collector:
             if re.fullmatch(r"(?:GHSA|PYSEC)-[\w-]{4,40}", str(alias)):
                 data = self._get(record, f"https://api.osv.dev/v1/vulns/{alias}")
                 if isinstance(data, dict):
-                    self._osv(record, data)
+                    self._alias(record, data)
         for component in record.components.values():
             component.settle()
         kev = got.get("kev")

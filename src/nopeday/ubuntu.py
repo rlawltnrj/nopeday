@@ -7,6 +7,7 @@ import lzma
 from dataclasses import dataclass, field
 from typing import Any
 
+from .lang import N
 from .net import Client, SourceError
 
 URL = "https://security-metadata.canonical.com/oval/com.ubuntu.{}.pkg.json.xz"
@@ -23,6 +24,8 @@ class Status:
 
 @dataclass
 class Tracker:
+    distribution = "Ubuntu"
+    scheme = "dpkg"  # how versions compare
     published: str
     packages: dict[str, Any] = field(default_factory=dict)
     cves: dict[str, Any] = field(default_factory=dict)
@@ -46,7 +49,7 @@ class Tracker:
     def tracked(self, cve: str) -> list[str]:
         return sorted(name for name, p in self.packages.items() if cve in (p.get("cves") or {}))
 
-    def is_ubuntu_version(self, source: str, version: str) -> bool:
+    def is_own_version(self, source: str, version: str) -> bool:
         return version in (self.packages.get(source, {}).get("source_versions") or {})
 
     def status(self, source: str, cve: str) -> Status | None:
@@ -61,8 +64,8 @@ class Tracker:
 
 _WORDS = {"released": "fixed", "not-affected": "not-vulnerable", "needed": "vulnerable", "pending": "vulnerable",
           "deferred": "vulnerable", "ignored": "vulnerable", "active": "vulnerable"}  # fmt: skip
-_NOTES = {"pending": "the fix is prepared but not released", "deferred": "Ubuntu postponed the fix",
-          "ignored": "Ubuntu does not plan a fix"}  # fmt: skip
+_NOTES = {"pending": N("the fix is prepared but not released"), "deferred": N("the fix was postponed"),
+          "ignored": N("no fix is planned")}  # fmt: skip
 
 
 def from_page(page: dict[str, Any], codename: str) -> dict[str, Status]:

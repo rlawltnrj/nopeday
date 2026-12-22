@@ -5,8 +5,10 @@ public file. It never says what is installed here.
 
 from __future__ import annotations
 
+import gzip
 import hashlib
 import http.client
+import io
 import json
 import os
 import re
@@ -28,9 +30,14 @@ HOSTS = frozenset(
         "security-metadata.canonical.com",
         "github.com",
         "release-assets.githubusercontent.com",
+        "security-tracker.debian.org",
+        "secdb.alpinelinux.org",
+        "api.wordpress.org",
+        "storage.googleapis.com",
     }  # fmt: skip
 )
 MAX_BYTES = 60_000_000
+MAX_PLAIN = 400_000_000  # after unpacking
 TTL = 3600
 
 
@@ -40,6 +47,8 @@ class SourceError(Exception):
 
 def _allowed(url: str) -> bool:
     parts = urlsplit(url)
+    if parts.hostname == "storage.googleapis.com" and not parts.path.startswith("/osv-vulnerabilities/"):
+        return False  # everybody's files are on that host
     return parts.scheme == "https" and parts.hostname in HOSTS and parts.port in (None, 443)
 
 
@@ -73,24 +82,51 @@ class Client:
             pass
         self.log.append(url)
         host = urlsplit(url).hostname
-        headers = {"User-Agent": "nopeday"}
+        headers = {"User-Agent": "nopeday", "Accept-Encoding": "gzip"}
         if self.token and host == "api.github.com":
             headers["Authorization"] = f"Bearer {self.token}"
         try:
             request = urllib.request.Request(url, headers=headers)  # noqa: S310 (scheme checked above)
             with self._opener.open(request, timeout=timeout or self.timeout) as response:
                 raw = response.read(MAX_BYTES + 1)
+                if response.headers.get("Content-Encoding") == "gzip":
+                    with gzip.GzipFile(fileobj=io.BytesIO(raw)) as unpacked:
+                        raw = unpacked.read(MAX_PLAIN + 1)
+                    if len(raw) > MAX_PLAIN:
+                        raise SourceError(f"{host} sent too much data")
         except urllib.error.HTTPError as exc:
             if exc.code == 404:
                 return None  # not cached: a new CVE can appear any minute
             raise SourceError(f"{host} answered HTTP {exc.code}") from exc
         except (OSError, ValueError, http.client.HTTPException) as exc:
             raise SourceError(f"{host}: {type(exc).__name__}") from exc
-        if len(raw) > MAX_BYTES:
+        if len(raw) > MAX_PLAIN:
             raise SourceError(f"{host} sent too much data")
         if ttl:
             self.keep(entry, raw)
         return raw
+
+    def download(self, url: str, target: Path, limit: int, timeout: float = 60) -> None:
+        """A large file, written to disk piece by piece."""
+        if not _allowed(url):
+            raise SourceError(f"refusing to contact {url}")
+        self.log.append(url)
+        host, size = urlsplit(url).hostname, 0
+        try:
+            request = urllib.request.Request(url, headers={"User-Agent": "nopeday"})  # noqa: S310
+            with self._opener.open(request, timeout=timeout) as response, target.open("wb") as out:
+                while piece := response.read(1 << 20):
+                    size += len(piece)
+                    if size > limit:
+                        raise SourceError(f"{host} sent too much data")
+                    out.write(piece)
+                expected = response.headers.get("Content-Length")
+        except urllib.error.HTTPError as exc:
+            raise SourceError(f"{host} answered HTTP {exc.code}") from exc
+        except (OSError, ValueError, http.client.HTTPException) as exc:
+            raise SourceError(f"{host}: {type(exc).__name__}") from exc
+        if expected and int(expected) != size:
+            raise SourceError(f"{host} sent an incomplete file")
 
     def keep(self, entry: Path, raw: bytes) -> None:
         try:
@@ -104,10 +140,11 @@ class Client:
     def tidy(self, older_than: float = 40 * 86400) -> None:
         """Delete this program's own old cache files."""
         for path in self.cache.glob("*"):
-            if re.fullmatch(r"[0-9a-f]{64}|cves-[\d-]{10}\.json|.+\.part", path.name):
+            kept_long = re.fullmatch(r"cves-[\d-]{10}\.json|image-[0-9a-f]+\.json|osv-\w+\.sqlite", path.name)
+            if kept_long or re.fullmatch(r"[0-9a-f]{64}|.+\.part", path.name):
                 try:
                     age = time.time() - path.stat().st_mtime
-                    if age > (older_than if path.name.startswith("cves-") else 2 * 86400):
+                    if age > (older_than if kept_long else 2 * 86400):
                         path.unlink()
                 except OSError:
                     continue

@@ -1,7 +1,7 @@
 """
-The unattended check: which recent, exploited or already fixed vulnerabilities concern this machine?
+The unattended check: which known vulnerabilities, new or old, concern this machine?
 
-It downloads the same public lists for everyone and compares them here. What is installed never leaves.
+It downloads the same public lists as everybody else and compares them here. What is installed never leaves.
 """
 
 from __future__ import annotations
@@ -16,12 +16,14 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from . import fresh, judge, machine
+from . import archive, fresh, judge, machine, trackers
+from .lang import t
 from .net import Client, SourceError
 from .record import Collector, Record
 from .ubuntu import Status
 
 KEV = "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json"
+WORDPRESS = "https://api.wordpress.org/core/stable-check/1.0/"
 FRESH_DAYS = 14
 TIERS = ["urgent", "fixable", "watch", "possible", "minor"]
 RANK = {"critical": 0, "high": 1, "medium": 2, "moderate": 2, "low": 3, "negligible": 4}
@@ -36,16 +38,20 @@ class Hit:
     exploited: str | None
     finding: judge.Finding
     stopgaps: list[str] = field(default_factory=list)
+    malicious: bool = False
 
     @property
     def key(self) -> str:
-        return f"{self.ids[0]}|{self.finding.what}|{self.finding.where}"
+        f = self.finding
+        return f"{self.ids[0]}|{f.image and f.image + ' '}{f.what}|{f.where}"
 
     @property
     def tier(self) -> str:
         """urgent: in use, and exploited or serious and on the network. Otherwise by what can be done about it."""
         if self.finding.state == "unknown":
             return "possible"
+        if self.malicious:
+            return "urgent"
         serious = RANK.get(self.severity, 2) <= 1
         if self.finding.verdict == judge.ACT and (self.exploited or serious and self.finding.network):
             return "urgent"
@@ -54,7 +60,7 @@ class Hit:
         return "watch" if self.exploited or serious and self.finding.verdict == judge.ACT else "minor"
 
     def order(self) -> tuple:
-        return (TIERS.index(self.tier), not self.exploited, RANK.get(self.severity, 2),
+        return (TIERS.index(self.tier), not self.malicious, not self.exploited, RANK.get(self.severity, 2),
                 judge.ORDER.index(self.finding.verdict))  # fmt: skip
 
 
@@ -62,13 +68,92 @@ class Hit:
 class Scan:
     since: str
     hits: list[Hit] = field(default_factory=list)
-    updates: dict[str, tuple[judge.Finding, list[str]]] = field(default_factory=dict)  # waiting security updates
+    updates: dict[str, tuple[judge.Finding, list[str]]] = field(default_factory=dict)  # waiting system updates
     older_unfixed: int = 0
-    listed: set[str] = field(default_factory=set)  # CVEs the package databases already have
+    listed: set[str] = field(default_factory=set)  # IDs the package databases already have
+    records: dict[str, dict] = field(default_factory=dict)  # new CVE records
     same_name: list[str] = field(default_factory=list)  # new records that only share a name with a package here
     examined: dict[str, int] = field(default_factory=dict)
+    images: list[str] = field(default_factory=list)
     gaps: list[str] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
+
+
+def _added(kev: dict[str, dict], ids: list[str]) -> str | None:
+    return next((str(kev[i]["dateAdded"])[:10] for i in ids if i in kev), None)
+
+
+# --- packages of languages ---------------------------------------------------------------------------
+
+
+def _record(entries: list[dict[str, Any]], reader: Collector) -> tuple[Record, list[str]]:
+    """One vulnerability from the archive, and all its IDs with the CVE first."""
+    ids = sorted({i for e in entries for i in (e["id"], *e["aliases"])}, key=lambda i: (not i.startswith("CVE-"), i))
+    record = Record(entries[0]["id"], cve=ids[0] if ids[0].startswith("CVE-") else None)
+    for e in entries:
+        reader._osv(record, e)
+        record.title = record.title or " ".join(str(e["summary"]).split())
+        record.severity = record.severity or str(e["severity"])
+        record.published = min(filter(None, (record.published, str(e["published"]))), default="")
+    return record, ids if record.cve else [entries[0]["id"], *(i for i in ids if i != entries[0]["id"])]
+
+
+def _judge_record(
+    record: Record, ids: list[str], machines: list[judge.Machine], kev: dict[str, dict], scan: Scan
+) -> None:
+    for component in record.components.values():
+        for m in machines:
+            for copy in judge.copies_of(component, m.inventory):
+                f = judge.judge_copy(copy, component, m)
+                if f is None or f.state not in ("vulnerable", "unknown"):
+                    continue
+                if record.malicious and f.state == "vulnerable":
+                    f.fix = t("remove it, then change every password and key that this computer could read")
+                shown = [i for i in ids if i.startswith("CVE-")] or ids[:1]
+                scan.hits.append(Hit(shown, record.title, record.severity, record.published, _added(kev, ids), f,
+                                     [s.text for s in record.stopgaps],
+                                     record.malicious and f.state == "vulnerable"))  # fmt: skip
+
+
+def _known(client: Client, machines: list[judge.Machine], kev: dict[str, dict], scan: Scan) -> dict[str, bool]:
+    """Everything the archives know about the packages here. Returns which archives could be read."""
+    names: dict[str, set[str]] = {}
+    for m in machines:
+        for ecosystem, name in m.inventory.copies:
+            names.setdefault(ecosystem, set()).add(name)
+    reader = Collector(client)
+    read: dict[str, bool] = {}
+
+    def load(ecosystem: str) -> dict[str, list[dict]]:
+        try:
+            path, warning = archive.prepare(client, ecosystem)
+            if warning:
+                scan.gaps.append(warning)
+            wanted = names[ecosystem]
+            if ecosystem == "maven":  # a jar without notes is known by its file name alone
+                loose = {n.removeprefix("?:") for n in wanted if n.startswith("?:")}
+                wanted = {n for n in wanted if not n.startswith("?:")} | archive.artifacts(path, loose)
+            found = archive.look_up(path, sorted(wanted))
+        except SourceError as exc:
+            scan.gaps.append(t("the list of known vulnerabilities for {name} could not be read: {error}",
+                               name=ecosystem, error=exc))  # fmt: skip
+            return {}
+        read[ecosystem] = True
+        return found
+
+    ecosystems = sorted(names.keys() & archive.FILES.keys())
+    with ThreadPoolExecutor(3) as pool:
+        lists = list(pool.map(load, ecosystems))
+    count = 0
+    for found in lists:
+        for entries in found.values():
+            for group in archive.merged(entries):
+                record, ids = _record(group, reader)
+                scan.listed.update(ids)
+                count += 1
+                _judge_record(record, ids, machines, kev, scan)
+    scan.examined[t("known vulnerabilities of packages found here")] = count
+    return read
 
 
 def _windows(since: dt.date, today: dt.date, days: int = 7) -> list[tuple[dt.date, dt.date]]:
@@ -80,8 +165,9 @@ def _windows(since: dt.date, today: dt.date, days: int = 7) -> list[tuple[dt.dat
 
 
 def _advisories(client: Client, since: dt.date, today: dt.date, scan: Scan) -> list[dict]:
-    """New npm and Python advisories. One week per request, so that a week never exceeds one page."""
-    jobs = [(eco, a, b) for eco in ("npm", "pip") for a, b in _windows(since, today)]
+    """New advisories. One week per request, so that a week never exceeds one page. Everybody asks for the same."""
+    ecosystems = ("npm", "pip", "composer", "maven", "rubygems")
+    jobs = [(eco, a, b) for eco in ecosystems for a, b in _windows(since, today)]
 
     def load(job: tuple[str, dt.date, dt.date]) -> list[dict]:
         eco, a, b = job
@@ -90,12 +176,14 @@ def _advisories(client: Client, since: dt.date, today: dt.date, scan: Scan) -> l
         try:
             found = client.get(url)
         except SourceError as exc:
-            scan.gaps.append(f"new {eco} advisories {a} to {b} could not be read: {exc}")
+            scan.gaps.append(t("new {name} advisories from {first} to {last} could not be read: {error}",
+                               name=eco, first=a, last=b, error=exc))  # fmt: skip
             return []
         found = [x for x in found if isinstance(x, dict)] if isinstance(found, list) else []
         if len(found) >= 100:
             if a == b:
-                scan.gaps.append(f"more than 100 {eco} advisories on {a}; only the first 100 were compared")
+                scan.gaps.append(t("more than 100 {name} advisories on {date}; only the first 100 were compared",
+                                   name=eco, date=a))  # fmt: skip
             else:
                 middle = a + (b - a) // 2
                 return load((eco, a, middle)) + load((eco, middle + dt.timedelta(days=1), b))
@@ -106,69 +194,27 @@ def _advisories(client: Client, since: dt.date, today: dt.date, scan: Scan) -> l
     return list({x["ghsa_id"]: x for page in lists for x in page if x.get("ghsa_id")}.values())
 
 
-def _languages(
-    client: Client, m: judge.Machine, since: dt.date, today: dt.date, kev: dict[str, dict], scan: Scan
+def _new_advisories(
+    client: Client, machines: list[judge.Machine], since: dt.date, today: dt.date, kev: dict[str, dict], scan: Scan
 ) -> None:
     advisories = _advisories(client, since, today, scan)
-    scan.examined["new npm and Python advisories"] = len(advisories)
+    scan.examined[t("new package advisories")] = len(advisories)
     reader = Collector(client)
     for advisory in advisories:
         record = Record(str(advisory["ghsa_id"]), cve=advisory.get("cve_id") or None)
+        ids = [i for i in (record.cve, record.id) if i]
+        if scan.listed & set(ids):
+            continue
         reader._github(record, advisory, "GitHub advisory")
-        scan.listed.add(record.cve or record.id)
-        _judge_language(record, m, str(advisory.get("published_at") or "")[:10], kev, scan)
-
-
-def _judge_language(record: Record, m: judge.Machine, published: str, kev: dict[str, dict], scan: Scan) -> None:
-    for component in record.components.values():
-        for copy in m.inventory.copies.get((component.ecosystem, component.name), []):
-            f = judge.judge_copy(copy, component, m.procs)
-            if f and f.state in ("vulnerable", "unknown"):
-                scan.hits.append(Hit([record.cve or record.id], record.title, record.severity, published,
-                                     _added(kev, record.cve), f, [s.text for s in record.stopgaps]))  # fmt: skip
-
-
-def _labels(product: str) -> set[str]:
-    low = product.lower()
-    return {low, low.replace(" ", "-"), low.replace(" ", ""), low.removesuffix(".js")}
-
-
-def _exploited(client: Client, m: judge.Machine, since: dt.date, kev: dict[str, dict], scan: Scan) -> None:
-    """
-    Exploited CVEs of any age, for the packages found on the disk. The recent ones are read from their own
-    records too, because those name packages more exactly than CISA's list does.
-    """
-    known = {i for h in scan.hits for i in h.ids}
-    names = {n.lower() for _, n in m.inventory.copies}  # Ubuntu's file covers the system packages
-    recent = 0
-
-    def load(cve: str) -> None:
-        nonlocal recent
-        words = _labels(str(kev[cve].get("product") or ""))
-        if str(kev[cve]["dateAdded"]) >= str(since):
-            recent += 1
-            try:
-                data = client.get(f"https://cveawg.mitre.org/api/cve/{cve}")
-                affected = ((data or {}).get("containers") or {}).get("cna", {}).get("affected") or []
-                words |= {str(a.get(k) or "").lower() for a in affected for k in ("product", "packageName")}
-            except (SourceError, AttributeError) as exc:
-                scan.gaps.append(f"{cve} is being exploited, but its record could not be read: {exc}")
-        if cve in known or not words & names:
-            return
-        record = Collector(client, m.tracker).collect(cve)  # the same requests as "nopeday check"
-        _judge_language(record, m, record.published, kev, scan)
-
-    with ThreadPoolExecutor(6) as pool:
-        list(pool.map(load, kev))
-    scan.examined["exploited CVEs of any age"] = len(kev)
+        record.published = str(advisory.get("published_at") or "")[:10]
+        scan.listed.update(ids)
+        _judge_record(record, ids, machines, kev, scan)
 
 
 def _new_records(
-    client: Client, m: judge.Machine, since: dt.date, today: dt.date, kev: dict[str, dict], scan: Scan
+    client: Client, machines: list[judge.Machine], since: dt.date, today: dt.date, kev: dict[str, dict], scan: Scan
 ) -> None:
     """New CVE records that the package databases do not have yet."""
-    known = {i for h in scan.hits for i in h.ids} | scan.listed
-    names = fresh.by_name(m.inventory)
     first = max(since, today - dt.timedelta(days=FRESH_DAYS))
     days = [first + dt.timedelta(days=n) for n in range((today - first).days)]
 
@@ -176,45 +222,73 @@ def _new_records(
         try:
             found = fresh.day(client, date) if date else fresh.today_so_far(client)
         except (SourceError, AttributeError, TypeError) as exc:
-            scan.gaps.append(f"the new CVE records of {date or 'today'} could not be read: {exc}")
+            scan.gaps.append(
+                t("the new CVE records of {date} could not be read: {error}", date=date or today, error=exc)
+            )
             return []
         if found is None and date and date < today - dt.timedelta(days=1):
-            scan.gaps.append(f"there is no file with the new CVE records of {date}")
+            scan.gaps.append(t("there is no file with the new CVE records of {date}", date=date))
         return found or []
 
     with ThreadPoolExecutor(4) as pool:
         lists = list(pool.map(load, [*days, None]))
-    records = {r["id"]: r for page in lists for r in page if r["published"] >= str(since)}
-    for cve, record in records.items():
-        if cve in known:
-            continue
-        for component, copies, relation in fresh.match(record, names, m.inventory):
-            if relation == fresh.OTHER:
-                scan.same_name.append(f"{cve} {component.name}")
+    scan.records = {r["id"]: r for page in lists for r in page if r["published"] >= str(since)}
+    for m in machines:
+        names = fresh.by_name(m.inventory)
+        for cve, record in scan.records.items():
+            if cve in scan.listed:
                 continue
-            for copy in copies:
-                f = judge.judge_fresh(copy, component, relation, m.procs)
-                if f and f.state in ("vulnerable", "unknown"):
-                    title = record["title"] or record["text"][:140]
-                    scan.hits.append(Hit([cve], title, record["severity"], record["published"], _added(kev, cve), f,
-                                         record["workarounds"]))  # fmt: skip
-    scan.examined["new CVE records"] = len(records)
+            for component, copies, relation in fresh.match(record, names, m.inventory):
+                if relation == fresh.OTHER:
+                    scan.same_name.append(f"{cve} {component.name}")
+                    continue
+                for copy in copies:
+                    f = judge.judge_fresh(copy, component, relation, m)
+                    if f and f.state in ("vulnerable", "unknown"):
+                        title = record["title"] or record["text"][:140]
+                        scan.hits.append(Hit([cve], title, record["severity"], record["published"], _added(kev, [cve]),
+                                             f, record["workarounds"]))  # fmt: skip
+    scan.examined[t("new CVE records")] = len(scan.records)
 
 
-def _added(kev: dict[str, dict], cve: str | None) -> str | None:
-    return str(kev[cve]["dateAdded"])[:10] if cve in kev else None
+def _wordpress_core(client: Client, machines: list[judge.Machine], scan: Scan) -> None:
+    """WordPress itself says which of its versions are insecure. CVE lists rarely name them exactly."""
+    sites = [(m, c) for m in machines for c in m.inventory.copies.get(("wordpress", "core"), [])]
+    if not sites:
+        return
+    try:
+        known = client.get(WORDPRESS)
+        if not isinstance(known, dict) or not known:
+            raise SourceError("api.wordpress.org sent something unexpected")
+    except SourceError as exc:
+        scan.gaps.append(t("which WordPress versions are safe could not be read: {error}", error=exc))
+        return
+    latest = next((v for v, state in known.items() if state == "latest"), "")
+    for m, copy in sites:
+        if known.get(copy.version or "") != "insecure":
+            continue
+        f = judge.vulnerable(copy, latest, m, t("wordpress.org lists this version as insecure"))
+        scan.hits.append(Hit(["WordPress"], t("known security holes in this WordPress version"), "high", "", None, f))
 
 
-def _ubuntu(m: judge.Machine, since: dt.date, kev: dict[str, dict], scan: Scan) -> None:
+# --- packages of the system --------------------------------------------------------------------------
+
+
+def _system(m: judge.Machine, since: dt.date, kev: dict[str, dict], scan: Scan) -> int:
+    """Returns how many entries were compared."""
     tracker = m.tracker
     if tracker is None or not m.packages:
-        return
+        return 0
     count = idle_kernels = 0
     foreign: list[str] = []
-    running_kernel = machine.kernel_package(m.kernel, m.packages)
+    running_kernel = None if m.image else machine.kernel_package(m.kernel, m.packages)
 
-    def _recent(cve: str) -> bool:
-        return cve in kev or str((tracker.cves.get(cve) or {}).get("published_at") or "")[:10] >= str(since)
+    def published(cve: str) -> str:
+        own = str((tracker.cves.get(cve) or {}).get("published_at") or "")[:10]
+        return own or str((scan.records.get(cve) or {}).get("published") or "")
+
+    def recent(cve: str) -> bool:
+        return cve in kev or published(cve) >= str(since)
 
     for source, entries in sorted(m.packages.items()):
         cves = (tracker.packages.get(source) or {}).get("cves") or {}
@@ -223,12 +297,12 @@ def _ubuntu(m: judge.Machine, since: dt.date, kev: dict[str, dict], scan: Scan) 
                 continue
             kernel = machine.is_kernel(entry)
             if kernel and entry is not running_kernel:
-                idle_kernels += 1
+                idle_kernels += not m.image
                 continue
-            if cves and not tracker.is_ubuntu_version(source, entry.version):
+            if cves and not tracker.is_own_version(source, entry.version):
                 foreign.append(f"{source} {entry.version}")
                 continue
-            fresh: list[tuple[str, Status]] = []
+            new: list[tuple[str, Status]] = []
             waiting: list[tuple[str, Status]] = []
             for cve in cves:
                 status = tracker.status(source, cve)
@@ -236,50 +310,61 @@ def _ubuntu(m: judge.Machine, since: dt.date, kev: dict[str, dict], scan: Scan) 
                     continue
                 count += 1
                 if status.state == "fixed":
-                    if judge.satisfies("ubuntu", entry.version, [("<", status.version)]):
+                    if _older(m, entry.version, status.version):
                         waiting.append((cve, status))
-                    continue
-                if _recent(cve):
-                    fresh.append((cve, status))
+                elif recent(cve):
+                    new.append((cve, status))
                 else:
-                    scan.older_unfixed += 1
-            for group in (fresh, waiting):
-                if not group:
-                    continue
-                newest = _newest_fix([s for _, s in group])
-                finding = judge.judge_package(entry, newest, m, usage=any(_recent(c) for c, _ in group))
-                if kernel:
-                    finding.running, finding.kind, finding.pids = True, "kernel", []
-                    finding.where = f"the running kernel, {m.kernel}"
-                    finding.fix = finding.fix and "sudo apt update && sudo apt full-upgrade, then reboot"
-                if group is waiting:
-                    scan.updates[f"{source} {entry.version}"] = (finding, [c for c, _ in group])
-                for cve, status in group:
-                    info = tracker.cves.get(cve, {})
-                    published = str(info.get("published_at") or "")[:10]
-                    if group is waiting and published < str(since) and cve not in kev:
-                        continue  # counted under the waiting updates
-                    f = finding if status is newest else dataclasses.replace(finding)
-                    text = " ".join(str(info.get("description") or "").split()).replace("[Unknown description]", "")
-                    scan.hits.append(Hit([cve], text[:140], str(info.get("ubuntu_priority") or ""), published,
-                                         _added(kev, cve), f, [str(info.get("mitigation") or "")]))  # fmt: skip
-    scan.examined["Ubuntu CVE entries for installed packages"] = count
+                    scan.older_unfixed += not m.image
+            for group in (new, waiting):
+                if group:
+                    _system_hits(m, entry, group, group is waiting, kernel, since, kev, published, recent, scan)
     if foreign:
-        scan.gaps.append(f"not built by Ubuntu, so its data does not apply: {', '.join(foreign[:6])}"
-                         + (f" and {len(foreign) - 6} more" if len(foreign) > 6 else ""))  # fmt: skip
+        names = ", ".join(foreign[:6]) + (", ..." if len(foreign) > 6 else "")
+        scan.gaps.append((f"{m.image}: " if m.image else "")
+                         + t("not built by {distribution}, so its security data does not apply: {names}",
+                             distribution=tracker.distribution, names=names))  # fmt: skip
     if idle_kernels:
-        scan.notes.append(f"{idle_kernels} installed kernels are not running and were left out")
+        scan.notes.append(t("{count} installed kernels are not running and were left out", count=idle_kernels))
+    return count
 
 
-def _newest_fix(statuses: list[Status]) -> Status:
-    best = statuses[0]
-    for s in statuses[1:]:
-        if s.version and judge.satisfies("ubuntu", s.version, [(">", best.version)]):
-            best = s
-    return best
+def _older(m: judge.Machine, version: str, fixed: str) -> bool:
+    try:
+        return judge.satisfies(m.scheme, version, [("<", fixed)])
+    except judge.BadVersion:
+        return False
 
 
-def _kernel(client: Client, m: judge.Machine, scan: Scan) -> None:
+def _system_hits(m, entry, group, waiting, kernel, since, kev, published, recent, scan: Scan) -> None:  # type: ignore[no-untyped-def]
+    newest = group[0][1]
+    for _, status in group[1:]:
+        if status.version and newest.version and _older(m, newest.version, status.version):
+            newest = status
+    finding = judge.judge_package(entry, newest, m, usage=any(recent(c) for c, _ in group))
+    if kernel:
+        finding.running, finding.kind, finding.pids = True, "kernel", []
+        finding.where = t("the running kernel, {version}", version=m.kernel)
+        finding.fix = finding.fix and t("sudo apt update && sudo apt full-upgrade, then reboot")
+    if waiting:
+        label = f"{m.image}: " if m.image else ""
+        scan.updates[f"{label}{entry.source} {entry.version}"] = (finding, [c for c, _ in group])
+    for cve, status in group:
+        info, day = m.tracker.cves.get(cve, {}), published(cve)
+        if waiting and day < str(since) and cve not in kev:
+            continue  # counted under the waiting updates
+        f = finding if status is newest else dataclasses.replace(finding)
+        text = " ".join(str(info.get("description") or "").split()).replace("[Unknown description]", "")
+        fresh_one = scan.records.get(cve) or {}
+        severity = str(info.get("ubuntu_priority") or "") or str(fresh_one.get("severity") or "")
+        scan.hits.append(Hit([cve], text[:140] or str(fresh_one.get("title") or ""), severity, day,
+                             _added(kev, [cve]), f, [str(info.get("mitigation") or "")]))  # fmt: skip
+
+
+# --- the machine itself ------------------------------------------------------------------------------
+
+
+def _wsl_kernel(client: Client, m: judge.Machine, scan: Scan) -> None:
     """The WSL kernel comes from Microsoft; the only useful question is whether a newer one exists."""
     if "microsoft" not in m.kernel.lower():
         return
@@ -287,41 +372,76 @@ def _kernel(client: Client, m: judge.Machine, scan: Scan) -> None:
         data: Any = client.get("https://api.github.com/repos/microsoft/WSL2-Linux-Kernel/releases/latest")
         latest = re.search(r"(\d+\.\d+\.\d+(?:\.\d+)?)", str((data or {}).get("tag_name")))
     except SourceError as exc:
-        scan.gaps.append(f"the newest WSL kernel version could not be read: {exc}")
+        scan.gaps.append(t("the newest WSL kernel version could not be read: {error}", error=exc))
         return
     mine = re.match(r"\d+(?:\.\d+)+", m.kernel)
     if latest and mine and tuple(map(int, latest[1].split("."))) > tuple(map(int, mine[0].split("."))):
-        scan.notes.append(f"The WSL kernel {mine[0]} is older than the newest release {latest[1]}: in Windows, run "
-                          "wsl --update, then wsl --shutdown")  # fmt: skip
+        scan.notes.append(t("the WSL kernel {old} is older than the newest release {new}: in Windows, run "
+                            "wsl --update, then wsl --shutdown", old=mine[0], new=latest[1]))  # fmt: skip
 
 
-def _foreign_updates(scan: Scan) -> None:
-    """Packages from other archives, such as a browser: no CVE list, but a waiting update is worth a line."""
-    for name, old, new in machine.foreign_updates():
-        scan.notes.append(
-            f"{name} {old} can be updated to {new} (from its own archive; its CVEs are not in Ubuntu's data)"
-        )
+def _upkeep(m: judge.Machine, today: dt.date, scan: Scan) -> None:
+    """The three settings that matter more than any single CVE, and programs from other archives."""
+    end = machine.end_of_support(m.system)
+    if end and end <= today:
+        scan.notes.append(t("this version of the system has had no regular security updates since {date}: "
+                            "plan an upgrade to a newer one", date=end))  # fmt: skip
+    elif end and (end - today).days < 120:
+        scan.notes.append(t("this version of the system gets no regular security updates after {date}", date=end))
+    if machine.automatic_updates() is False:
+        scan.notes.append(t("automatic security updates are off; turn them on with: {command}",
+                            command="sudo apt install unattended-upgrades && sudo dpkg-reconfigure -plow "
+                                    "unattended-upgrades"))  # fmt: skip
+    if machine.reboot_needed():
+        scan.notes.append(t("an installed update only takes effect after a reboot"))
+    for name, old, new in machine.foreign_updates(m.tracker.distribution if m.tracker else "Ubuntu"):
+        scan.notes.append(t("{name} {old} can be updated to {new} (it comes from another archive, so its "
+                            "vulnerabilities are not in the lists)", name=name, old=old, new=new))  # fmt: skip
 
 
-def scan(client: Client, m: judge.Machine, days: int, today: dt.date | None = None) -> Scan:
+def scan(
+    client: Client, m: judge.Machine, days: int, images: list[judge.Machine] | None = None, today: dt.date | None = None
+) -> Scan:
     today = today or dt.datetime.now(dt.UTC).date()
     since = today - dt.timedelta(days=days)
     out = Scan(str(since))
-    out.gaps += m.errors
+    machines = [m, *(images or [])]
+    out.images = [i.image for i in images or []]
+    for each in machines:
+        out.gaps += [f"{each.image}: {e}" if each.image else e for e in each.errors]
     kev: dict[str, dict] = {}
     try:
         data = client.get(KEV) or {}
         kev = {str(v["cveID"]): v for v in data.get("vulnerabilities") or [] if v["dateAdded"]}
     except (SourceError, KeyError, TypeError, AttributeError) as exc:
-        out.gaps.append(f"the list of exploited vulnerabilities could not be read: {exc}")
-    _languages(client, m, since, today, kev, out)
-    _new_records(client, m, since, today, kev, out)
-    _exploited(client, m, since, kev, out)
-    _ubuntu(m, since, kev, out)
-    _kernel(client, m, out)
-    _foreign_updates(out)
-    if not m.inventory.complete:
-        out.gaps.append("the disk search ran out of time; raise --budget")
+        out.gaps.append(t("the list of exploited vulnerabilities could not be read: {error}", error=exc))
+    read = _known(client, machines, kev, out)
+    needed = {e for x in machines for e, _ in x.inventory.copies} & archive.FILES.keys()
+    # The archives are at most a few days old. Without them, the new advisories of the whole period count.
+    first = since if needed - read.keys() else max(since, today - dt.timedelta(days=archive.MAX_AGE // 86400 + 1))
+    _new_advisories(client, machines, first, today, kev, out)
+    _new_records(client, machines, since, today, kev, out)
+    _wordpress_core(client, machines, out)
+    count = _system(m, since, kev, out)
+    groups: dict[tuple[str, str], list[judge.Machine]] = {}
+    for image in images or []:
+        if image.system and image.packages:
+            groups.setdefault(image.system, []).append(image)
+    for system, same in groups.items():  # one tracker at a time: each is large
+        try:
+            tracker = m.tracker if system == m.system and m.tracker else trackers.load(client, system)
+        except SourceError as exc:
+            out.gaps.append(f"{', '.join(i.image for i in same[:4])}: "
+                            + t("system packages were not checked: {error}", error=exc))  # fmt: skip
+            continue
+        for image in same:
+            image.tracker = tracker
+            count += _system(image, since, kev, out)
+            image.tracker = None
+    out.examined[t("security entries for system packages")] = count
+    _wsl_kernel(client, m, out)
+    _upkeep(m, today, out)
+    out.gaps += judge.inventory_gaps(m.inventory)
     out.hits.sort(key=Hit.order)
     return out
 
