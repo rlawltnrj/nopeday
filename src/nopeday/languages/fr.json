@@ -175,5 +175,6 @@
  "the version of the WordPress in {site} could not be read": "impossible de lire la version du WordPress dans {site}",
  "undo": "comment l'annuler",
  "{count} files could not be read: {names}": "{count} fichiers n'ont pas pu être lus : {names}",
- "{count} folders could not be opened: {names}; with administrator rights (sudo) nopeday can look there": "{count} dossiers n'ont pas pu être ouverts : {names} ; avec les droits d'administrateur (sudo), nopeday peut y regarder"
+ "{count} folders could not be opened: {names}; with administrator rights (sudo) nopeday can look there": "{count} dossiers n'ont pas pu être ouverts : {names} ; avec les droits d'administrateur (sudo), nopeday peut y regarder",
+ "no fix yet; look for a stopgap with: {command}": "pas encore de correctif ; cherchez une parade avec : {command}"
 }

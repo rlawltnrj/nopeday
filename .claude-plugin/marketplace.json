@@ -1,0 +1,6 @@
+{
+  "name": "nopeday",
+  "owner": { "name": "rlawltnrj" },
+  "description": "Checks this computer against known vulnerabilities.",
+  "plugins": [{ "name": "nopeday", "source": "./", "description": "Am I affected by a known vulnerability, and what do I do until the patch is in?" }]
+}

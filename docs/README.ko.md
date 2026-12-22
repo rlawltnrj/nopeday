@@ -10,21 +10,9 @@
 
 이름의 뜻: 0-day(제로데이)는 nope-day(놉데이)가 되어야 합니다.
 
-```console
-$ nopeday scan
-이 컴퓨터와 관련된 알려진 취약점 212개, 긴급한 곳 1군데
+워드프레스 6.4.1과 오래된 플러그인 몇 개를 넣은 시험용 서버에서 실제로 실행한 화면입니다(긴 줄은 잘랐습니다).
 
-긴급: 지금 쓰고 있고, 실제 악용 중이거나 심각한데 네트워크에 열려 있음 (1)
-- /srv/shop (npm)  [치명적, 실제 악용 중, 실행 중, 네트워크에 열려 있음]
-    패키지 3개에 알려진 취약점 5개
-      ...
-    해결: cd /srv/shop && npm audit fix
-
-고칠 수 있음 (업데이트가 나와 있음) (14)
-- 시스템 패키지: curl, nginx, openssl 외 9개
-    해결: sudo apt update && sudo apt upgrade
-...
-```
+![nopeday scan 결과: 긴급한 곳 5군데, 맨 위에 취약점 72개가 있는 워드프레스 사이트와 업데이트 명령이 나옴](demo.ko.svg)
 
 ## 설치
 
@@ -43,6 +31,14 @@ nopeday는 읽기만 합니다. 아무것도 바꾸거나 공격하거나 시험
 
 관리자 권한 없이도 되지만, 그때는 들여다보지 못한 폴더와 다른 사용자의 프로그램을 따로 알려 줍니다. 서버라면 모두 볼 수 있게
 `sudo "$(command -v nopeday)" scan` 으로 실행하세요.
+
+## Claude Code와 함께
+
+플러그인으로 설치하면 "나 CVE-2026-140097에 해당돼?"처럼 물어볼 수 있습니다. 판정은 프로그램이 하고, AI는 읽고 설명만 합니다.
+
+```console
+$ claude plugin install nopeday --marketplace rlawltnrj/nopeday
+```
 
 ## 무엇을 보나요
 

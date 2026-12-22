@@ -8,6 +8,9 @@ description: Checks whether this computer is affected by a CVE or by any known v
 The program decides what is installed, affected, running and reachable. You explain it, and fill the gap when
 no source publishes a workaround. Never overrule its verdict from memory.
 
+If the command `nopeday` is missing, say so and give the user the command that installs it; do not install it yourself:
+`uv tool install git+https://github.com/rlawltnrj/nopeday`.
+
 1. No ID given: `nopeday scan`; it can list many things, so start with URGENT and stop there unless asked for more.
    An ID given: `nopeday check <ID> --json`.
 2. Start your answer with the verdict in plain words, in the user's language, then the one thing to do first.

@@ -175,5 +175,6 @@
  "the version of the WordPress in {site} could not be read": "无法读取 {site} 中 WordPress 的版本",
  "undo": "如何撤销",
  "{count} files could not be read: {names}": "有 {count} 个文件无法读取：{names}",
- "{count} folders could not be opened: {names}; with administrator rights (sudo) nopeday can look there": "有 {count} 个文件夹无法打开：{names}；以管理员权限 (sudo) 运行 nopeday 即可查看"
+ "{count} folders could not be opened: {names}; with administrator rights (sudo) nopeday can look there": "有 {count} 个文件夹无法打开：{names}；以管理员权限 (sudo) 运行 nopeday 即可查看",
+ "no fix yet; look for a stopgap with: {command}": "尚无修复；查看临时办法：{command}"
 }

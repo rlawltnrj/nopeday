@@ -175,5 +175,6 @@
  "the version of the WordPress in {site} could not be read": "die Version des WordPress in {site} konnte nicht gelesen werden",
  "undo": "rückgängig machen",
  "{count} files could not be read: {names}": "{count} Dateien konnten nicht gelesen werden: {names}",
- "{count} folders could not be opened: {names}; with administrator rights (sudo) nopeday can look there": "{count} Ordner konnten nicht geöffnet werden: {names}; mit Administratorrechten (sudo) kann nopeday dort nachsehen"
+ "{count} folders could not be opened: {names}; with administrator rights (sudo) nopeday can look there": "{count} Ordner konnten nicht geöffnet werden: {names}; mit Administratorrechten (sudo) kann nopeday dort nachsehen",
+ "no fix yet; look for a stopgap with: {command}": "noch keine Korrektur; nach einer Übergangslösung suchen mit: {command}"
 }

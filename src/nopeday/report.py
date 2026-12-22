@@ -221,6 +221,8 @@ def _package(items: list[Hit]) -> None:
         say_fix(f.fix, "    ")
     elif f.state == "unknown":
         say(f.why, "    ")
+    elif items[0].tier == "urgent":
+        say(t("no fix yet; look for a stopgap with: {command}", command=f"nopeday check {items[0].ids[0]}"), "    ")
     unfixed = [h.ids[0] for h in items if h.finding.state == "vulnerable" and not h.finding.fix]
     if f.fix and unfixed:
         say(t("no fixed version yet for {names}", names=_few(list(dict.fromkeys(unfixed)))), "    ")

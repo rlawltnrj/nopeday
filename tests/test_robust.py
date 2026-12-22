@@ -5,18 +5,21 @@ import gzip
 import io
 import json
 import os
+import re
 import tarfile
 import zipfile
+from pathlib import Path
 
 import pytest
 from conftest import Fake
 from test_nopeday import CVE, advisory, box, cve_record, install_npm, no_dpkg, package, proc, tracker  # noqa: F401
 from test_places import ALPINE, layer, osv, saved, write, zipped
 
+import nopeday
 from nopeday import advise, archive, cli, fresh, images, judge, machine, packages, report, scan, versions
 from nopeday.net import Client, SourceError
 from nopeday.packages import Copy
-from nopeday.record import Collector, Record, Text
+from nopeday.record import Collector, Component, Record, Text
 from nopeday.ubuntu import Tracker
 
 TODAY = dt.date(2030, 1, 3)
@@ -396,6 +399,16 @@ def test_an_advisory_about_two_cves_does_not_lend_its_range_to_one_of_them(tmp_p
     assert [i for h in result.hits for i in h.ids if i.startswith("CVE")] == ["CVE-2030-2222"]
 
 
+@pytest.mark.parametrize("ecosystem, version, ranges, expected", [
+    ("npm", "1.0.0", [[("<", "1.2.0")], [(">=", "1.2.0"), ("<", "1.3.0")]], "1.3.0"),  # 1.2.0 did not repair all of it
+    ("npm", "1.0.0", [[("<", "1.2.0")], [(">=", "2.0.0"), ("<", "2.1.0")]], "1.2.0"),
+    ("npm", "1.0.0", [[("<", "1.2.0")], []], "1.2.0"), ("npm", "1.0.0", [[]], ""),
+    ("wordpress", "3.6.0", [[(">=", v), ("<=", v)] for v in ("3.6.0", "3.6.1", "3.6.2")], ">3.6.2")])  # fmt: skip
+def test_the_target_is_outside_of_every_range(ecosystem, version, ranges, expected):
+    copy = Copy(ecosystem, "demo", "/a", "/", version)
+    assert judge._target(copy, Component(ecosystem, "demo", ranges)) == expected
+
+
 # --- commands that can be pasted
 
 
@@ -487,3 +500,10 @@ def test_the_daily_report_keeps_what_is_still_open(tmp_path, monkeypatch, capsys
     capsys.readouterr()
     cli.main(["last"])
     assert CVE in capsys.readouterr().out
+
+
+def test_the_version_is_the_same_everywhere():
+    root = Path(__file__).parent.parent
+    plugin = json.loads((root / ".claude-plugin/plugin.json").read_text())["version"]
+    project = re.search(r'^version = "(.+)"', (root / "pyproject.toml").read_text(), re.MULTILINE)[1]
+    assert plugin == project == nopeday.__version__

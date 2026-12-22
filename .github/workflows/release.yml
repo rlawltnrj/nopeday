@@ -1,9 +1,11 @@
 name: release
 
-# Publishes to PyPI with Trusted Publishing (no stored token) when a GitHub release is published.
+# Publishes to PyPI with Trusted Publishing (no stored token) when a GitHub release is published, or when started by hand
+# for a tag. It waits for the repository variable PYPI_READY=yes, set once PyPI knows this workflow as a publisher.
 on:
   release:
     types: [published]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -27,6 +29,7 @@ jobs:
 
   publish:
     needs: build
+    if: vars.PYPI_READY == 'yes'
     runs-on: ubuntu-latest
     environment: pypi
     permissions:

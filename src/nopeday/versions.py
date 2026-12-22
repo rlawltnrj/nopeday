@@ -189,6 +189,10 @@ def lowest(ecosystem: str, versions: list[str]) -> str | None:
     return min(versions, key=cmp_to_key(COMPARE[ecosystem]), default=None)
 
 
+def highest(ecosystem: str, versions: list[str]) -> str | None:
+    return max(versions, key=cmp_to_key(COMPARE[ecosystem]), default=None)
+
+
 def kernel_numbers(text: str) -> tuple[int, ...]:
     m = re.match(r"(\d+)\.(\d+)(?:\.(\d+))?", text)
     if not m:

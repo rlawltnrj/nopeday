@@ -10,23 +10,9 @@ command, a short list in plain words, and what to type next. It is free and alwa
 
 The name: a 0-day should be a nope-day.
 
-An example:
+A test server with WordPress 6.4.1 and a few old plugins (a real run; long lines are cut):
 
-```console
-$ nopeday scan
-212 known vulnerabilities concern this machine; urgent places: 1
-
-URGENT: in use here, and exploited or serious and listening on the network (1)
-- /srv/shop (npm)  [critical, exploited in the wild, running, open to the network]
-    3 packages with 5 known vulnerabilities
-      ...
-    fix: cd /srv/shop && npm audit fix
-
-A fix is waiting (14)
-- system packages: curl, nginx, openssl and 9 more
-    fix: sudo apt update && sudo apt upgrade
-...
-```
+![nopeday scan lists 5 urgent places, first the WordPress site with 72 known vulnerabilities and the command that updates it](https://raw.githubusercontent.com/rlawltnrj/nopeday/main/docs/demo.svg)
 
 ## Install
 
@@ -107,7 +93,13 @@ name the same source repository. If that cannot be compared, the result is liste
 
 ## Used with an AI
 
-`skills/nopeday` is a skill for Claude Code. The program judges; the AI reads and explains. When no workaround is
+Claude Code can use nopeday as a plugin; ask it "am I affected by CVE-2026-140097?":
+
+```console
+$ claude plugin install nopeday --marketplace rlawltnrj/nopeday
+```
+
+The program judges; the AI reads and explains. When no workaround is
 published, the AI may propose one, and `nopeday advise` checks the proposal: a measure needs its side effects, a way back
 and a way to confirm it, and a quote must be word for word in a public source. What the AI wrote is always labelled
 "AI SUGGESTION", also when it brings a quote, and nothing is executed.

@@ -15,7 +15,7 @@ from .machine import Installed, Inventory, Process, is_local
 from .packages import Copy
 from .record import ON_DISK, Component, Record
 from .ubuntu import Status, Tracker, from_page
-from .versions import BadVersion, kernel_status, lowest, satisfies
+from .versions import BadVersion, Constraint, highest, kernel_status, lowest, satisfies
 
 ACT, RESTART, PRESENT, UNKNOWN, FIXED, ABSENT = "act", "restart", "present", "unknown", "fixed", "absent"
 ORDER = [ACT, RESTART, PRESENT, UNKNOWN, FIXED, ABSENT]
@@ -165,21 +165,28 @@ def _named(copy: Copy, p: Process) -> bool:
 
 
 def _target(copy: Copy, component: Component) -> str:
-    """The first version outside the ranges this copy is in."""
-    fixes, last = [], ""
-    for constraints in component.ranges:
+    """The first version outside of all ranges. The end of one range can lie inside another one."""
+    version, target = copy.version or "", ""
+
+    def inside(constraints: list[Constraint]) -> bool:
         try:
-            if satisfies(copy.ecosystem, copy.version or "", constraints):
-                fixes += [v for op, v in constraints if op == "<"]
-                last = next((v for op, v in constraints if op == "<="), last)
+            return satisfies(copy.ecosystem, version, constraints)
         except BadVersion:
-            continue
-    if last and not fixes and copy.ecosystem == "wordpress":
-        return f">{last}"  # its records name the last bad version, and mostly there is a later one
+            return False
+
     try:
-        return lowest(copy.ecosystem, fixes) or ""
+        for _ in component.ranges:
+            fixes = [v for constraints in component.ranges if inside(constraints) for op, v in constraints if op == "<"]
+            if not fixes:
+                break
+            version = target = lowest(copy.ecosystem, fixes) or ""
+        if not target and copy.ecosystem == "wordpress":
+            # Its records name the last bad version, sometimes one range for each, and mostly there is a later one.
+            bad = [v for constraints in component.ranges for op, v in constraints if op == "<="]
+            return f">{highest(copy.ecosystem, bad)}" if bad else ""
     except BadVersion:
-        return ""
+        pass
+    return target
 
 
 def shown(target: str) -> str:

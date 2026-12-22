@@ -25,6 +25,7 @@ security team, so every sentence it prints must be understandable without one.
    that they are complete and that fields and commands are unchanged. `--json` stays English.
 7. Tests stay offline (`Fake` in `tests/conftest.py`). `eval/` measures on a real machine; `eval/local` holds private
    paths and is never committed. Numbers in the README come from `eval/` and are dated.
-8. The dates in `scan.ENDS` come from python.org, nodejs.org and php.net. Add new series there.
+8. The version stands in `pyproject.toml`, `src/nopeday/__init__.py` and `.claude-plugin/plugin.json`; a test compares them.
+9. The dates in `scan.ENDS` come from python.org, nodejs.org and php.net. Add new series there.
 
 `.venv/bin/ruff check . && .venv/bin/pytest -q`

@@ -175,5 +175,6 @@
  "the version of the WordPress in {site} could not be read": "{site} の WordPress のバージョンを読み取れませんでした",
  "undo": "元に戻す方法",
  "{count} files could not be read: {names}": "{count} 個のファイルを読み込めませんでした: {names}",
- "{count} folders could not be opened: {names}; with administrator rights (sudo) nopeday can look there": "{count} 個のフォルダーを開けませんでした: {names}。管理者権限 (sudo) で実行すると調べられます"
+ "{count} folders could not be opened: {names}; with administrator rights (sudo) nopeday can look there": "{count} 個のフォルダーを開けませんでした: {names}。管理者権限 (sudo) で実行すると調べられます",
+ "no fix yet; look for a stopgap with: {command}": "まだ修正版がありません。回避策を確認してください: {command}"
 }
