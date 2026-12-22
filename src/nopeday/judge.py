@@ -121,7 +121,8 @@ def users_of(copy: Copy, procs: list[Process]) -> tuple[bool | None, list[Proces
     served = copy.ecosystem in ("composer", "wordpress") and any(_under(root, w) for w in WEB_ROOTS)
     for p in procs:
         named = any(re.match(kind, os.path.basename(n)) for n in (p.args[0], p.exe or "", p.name))
-        inside = any(_under(a, root) for a in p.args[:4])
+        paths = p.paths()
+        inside = any(_under(a, root) for a in paths)
         if shared:
             unsure |= named  # any interpreter may load from a shared folder
         elif copy.ecosystem == "runtime":
@@ -129,10 +130,18 @@ def users_of(copy: Copy, procs: list[Process]) -> tuple[bool | None, list[Proces
                 hits.append(p)
             unsure |= named and p.exe is None
         elif copy.ecosystem == "pypi":
-            if (inside and (named or _under(p.args[0], root))) or _under(p.exe, root):
+            if (inside and (named or _under(paths[0], root))) or _under(p.exe, root) or _under(p.venv, root):
                 hits.append(p)
+            elif (
+                named
+                and p.cwd is None
+                and not p.args[0].startswith("/")
+                or p.name == "uwsgi"
+                or "mod_wsgi" in str(p.libraries)
+            ):
+                unsure = True  # which environment it uses cannot be seen from here
         elif named:
-            archive = copy.ecosystem == "maven" and any(root.rstrip("/") + "/" in a for a in p.args)
+            archive = copy.ecosystem == "maven" and any(root.rstrip("/") + "/" in a for a in (*p.args, *paths))
             if inside or archive or served or _under(p.cwd, root):
                 hits.append(p)
             elif p.cwd is None or copy.ecosystem in ("composer", "wordpress"):

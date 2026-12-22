@@ -114,6 +114,7 @@ Measured on 2026-12-23, on one Ubuntu 24.04 machine (WSL) with about 2,100 disti
 | 60 npm and Python CVEs not used in development | 59 exact, 0 wrongly called safe, 1 false alarm; after fixing it, 60 of 60 new ones exact |
 | 24 random Ubuntu CVEs against `pro fix --dry-run` | agrees on all 22 that `pro fix` answered |
 | 10 container images against Grype, vulnerabilities with a fix | everything Grype found, except 5 in Python itself whose entries our source had withdrawn. 24 more: 19 published in the last two weeks that Grype did not have yet, and 5 in Python itself, of which at least 1 is a false alarm |
+| 11 Node.js and Python programs, started in different ways or not at all: running? open to the network? | all right as root; as an ordinary user 2 right and 9 "cannot tell", because the programs belonged to others. Before this test 3 kinds of start were missed |
 | Order of 8,914 pairs of Debian versions against `dpkg` | the same |
 
 Is it better than just asking an AI? For one CVE, hardly. Claude Code answered 13 new questions about this machine with
@@ -122,8 +123,8 @@ less, and the list of affected copies was exact in 9 of 9 cases instead of 7. Th
 alarm in nopeday, which is fixed; that case is counted with the fix. What an AI does not do for you is look at
 everything at once: a whole scan needs no AI at all.
 
-Not measured: how often "running" and "open to the network" are right, the quality of AI advice, WordPress sites and Ruby
-projects outside the tests, and any second machine. Please report what is wrong for you.
+Not measured: the quality of AI advice, WordPress sites, PHP, Java and Ruby programs that are running, and any second real
+machine. Please report what is wrong for you.
 
 ## Limits
 
@@ -133,7 +134,7 @@ projects outside the tests, and any second machine. Please report what is wrong 
   agreed with the original CVE records.
 - Not searched: virtual machines, the Windows side of WSL, code bundled into other files, routers and other devices.
 - "Running" means that a program of the same project runs, not that the vulnerable function is reached.
-- Without root, network ports of other users' processes cannot be seen.
+- Programs of other users can only be seen fully with `sudo`. Without it nopeday says that it cannot tell.
 - "Nothing found" never means "secure". It means that nothing known was found in the places searched.
 
 ## License

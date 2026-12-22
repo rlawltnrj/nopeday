@@ -46,6 +46,13 @@ class Process:
     cwd: str | None
     ports: list[tuple[str, int]] = field(default_factory=list)
     libraries: set[str] | None = None  # None: could not be read
+    venv: str = ""  # the active Python environment, when the program was started by name only
+
+    def paths(self) -> list[str]:
+        """The first words of the command line, with relative paths made whole."""
+        folder = self.cwd or ""
+        return [a if a.startswith("/") or not folder or a.startswith("-") else os.path.normpath(os.path.join(folder, a))
+                for a in self.args[:12]]  # fmt: skip
 
 
 def _address(hexed: str) -> tuple[str, int]:
@@ -99,6 +106,9 @@ def processes(proc: str = "/proc") -> list[Process]:
                     None, None)  # fmt: skip
         try:
             p.exe, p.cwd = os.readlink(entry / "exe"), os.readlink(entry / "cwd")
+            if "/" not in args[0] and args[0].startswith(("python", "pypy")):
+                found = re.search(rb"(?:^|\0)VIRTUAL_ENV=(/[^\0]+)", (entry / "environ").read_bytes())
+                p.venv = os.fsdecode(found[1]) if found else ""  # nothing else of the environment is kept
             for fd in os.listdir(entry / "fd"):
                 try:
                     link = os.readlink(entry / "fd" / fd)

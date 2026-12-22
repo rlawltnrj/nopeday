@@ -520,3 +520,40 @@ def test_a_system_version_that_cannot_be_compared_is_said():
     result = scan.Scan("")
     assert not scan._older(box(), "1.0", "not a version", result)
     assert "not a version" in result.gaps[0]
+
+
+# --- is it running?
+
+
+@pytest.mark.parametrize("args, exe, cwd, venv, expected", [
+    ([".venv/bin/python", "-m", "flask", "run"], "/uv/python3.13", "/srv/a", "", True),
+    (["/srv/a/.venv/bin/python", "/srv/a/.venv/bin/gunicorn"], "/usr/bin/python3.12", "/", "", True),
+    (["python", "app.py"], "/usr/bin/python3.12", "/tmp", "/srv/a/.venv", True),
+    (["python", "app.py"], "/usr/bin/python3.12", "/srv/b", "/srv/b/.venv", False),
+    (["python3", "app.py"], None, None, "", None),  # another user's: its environment cannot be seen
+    (["/usr/bin/python3", "x.py"], None, None, "", False),
+    (["uwsgi", "--ini", "a.ini"], "/usr/bin/uwsgi", "/", "", None),
+])  # fmt: skip
+def test_python_programs_and_their_environment(args, exe, cwd, venv, expected):
+    p = machine.Process(1, args[0].rsplit("/", 1)[-1], args, 0.0, exe, cwd, venv=venv)
+    copy = Copy("pypi", "flask", "/srv/a/.venv/lib/python3.13/site-packages/flask-1.dist-info", "/srv/a/.venv", "1")
+    assert judge.users_of(copy, [p])[0] is expected
+
+
+def test_node_started_from_the_folder_above():
+    copy = Copy("npm", "x", "/srv/a/node_modules/x", "/srv/a", "1")
+    for word, expected in (("a/server.js", True), ("b/server.js", False)):
+        p = machine.Process(1, "node", ["node", word], 0.0, "/usr/bin/node", "/srv")
+        assert judge.users_of(copy, [p])[0] is expected
+
+
+def test_only_the_environment_folder_is_kept_from_a_process(tmp_path):
+    folder = tmp_path / "7"
+    folder.mkdir()
+    (folder / "cmdline").write_bytes(b"python\0app.py\0")
+    (folder / "stat").write_text("7 (python) S " + " ".join(["0"] * 30))
+    (folder / "environ").write_bytes(b"SECRET=hunter2\0VIRTUAL_ENV=/srv/a/.venv\0")
+    os.symlink("/usr/bin/python3", folder / "exe")
+    os.symlink("/srv/a", folder / "cwd")
+    (found,) = machine.processes(str(tmp_path))
+    assert found.venv == "/srv/a/.venv" and "hunter2" not in repr(found)
