@@ -1,20 +1,60 @@
 # nopeday
 
-**Does this CVE concern my machine, and what do I do until the patch is in?**
+**Which known vulnerabilities concern this computer, and what do I do until the patch is in?**
 
-```console
-$ nopeday scan                    # what is new and concerns this machine?
-$ nopeday check CVE-2026-140097   # one vulnerability in detail
-$ nopeday schedule --install      # scan every day, then: nopeday last
-```
+English | [한국어](docs/README.ko.md) | [日本語](docs/README.ja.md) | [中文](docs/README.zh.md) | [Español](docs/README.es.md)
+
+AI now finds vulnerabilities faster than people can read about them. Large companies have a team for that. A shop, a
+clinic, a workshop or a studio with one server and nobody in charge of security does not. nopeday is made for them: one
+command, a short list in plain words, and what to type next. It is free and always will be.
 
 The name: a 0-day should be a nope-day.
 
-nopeday looks at Ubuntu packages, the running kernel, and every npm and Python package on the disk. For each affected
-copy it says whether it is running, whether it listens on the network, how to fix it, and which workarounds have been
-published. It only reads: it never changes, attacks or tests anything, and it needs no root.
+```console
+$ nopeday scan
+212 known vulnerabilities concern this machine; urgent places: 1
 
-## Verdicts
+URGENT: in use here, and exploited or serious and listening on the network (1)
+- /srv/shop (npm)  [critical, exploited in the wild, running, open to the network]
+    3 packages with 5 known vulnerabilities
+      ...
+    fix: cd /srv/shop && npm audit fix
+
+A fix is waiting (14)
+- system packages: curl, nginx, openssl and 9 more
+    fix: sudo apt update && sudo apt upgrade
+...
+```
+
+## Install
+
+Linux with Python 3.11 or newer. On Windows it works inside WSL and sees only the Linux side.
+
+```console
+$ uv tool install git+https://github.com/rlawltnrj/nopeday     # or: pipx install git+https://...
+$ nopeday scan                     # everything known that concerns this machine
+$ nopeday check CVE-2026-140097    # one vulnerability in detail, with published workarounds
+```
+
+The first scan downloads up to 350 MB of public lists. Later ones take well under a minute.
+
+nopeday only reads. It never changes, attacks or tests anything, and it needs no root. It shows commands; you run them.
+
+## What it looks at
+
+| Where | What |
+|---|---|
+| System packages | Ubuntu, Debian, Alpine |
+| Programs and projects on the disk | npm, Python, PHP (Composer), Java (jar and war files), Ruby |
+| WordPress | the core, plugins and themes |
+| Python, Node.js and PHP themselves | also when installed with nvm, uv or conda, and whether their series still gets fixes |
+| Containers | images of running Docker or Podman containers; `--images` reads all of them |
+| The computer | the running kernel, a missing restart, automatic updates, the end of support |
+
+For each affected copy it says whether it is running, whether it listens on the network, whether the vulnerability is
+being exploited, and which command fixes it. Something running and exploited comes first.
+
+## Verdicts of `nopeday check`
 
 | Verdict | Meaning |
 |---|---|
@@ -24,48 +64,75 @@ published. It only reads: it never changes, attacks or tests anything, and it ne
 | UNKNOWN | something that may matter could not be checked; this is not "safe" |
 | FIXED / NOT FOUND | every copy found is fixed / nothing affected in the places searched |
 
+## Languages
+
+The output follows the language of your computer: English, Korean, Japanese, Chinese, Spanish, French, German or
+Portuguese. Inside WSL that is the language of Windows. `--lang ko` or `NOPEDAY_LANG=ko` chooses another. Titles of
+vulnerabilities stay as published. Corrections by native speakers are very welcome: one file per language in
+`src/nopeday/languages`.
+
 ## Privacy
 
-Requests carry a vulnerability ID, a date range, or the name of a public file, never what is installed. The comparison
-happens here. `--show-queries` lists every request. Asking for one CVE by ID does show the source that someone is
-interested in it; `scan` does the same for an exploited CVE whose product name matches a package you have.
+What is installed here never leaves this computer. nopeday downloads public lists, the same ones for everybody, and
+compares them here. What the sources can see:
+
+- which lists are downloaded, for example the one for npm or for Ubuntu 24.04;
+- with `nopeday check`, the ID you asked about.
+
+`--show-queries` prints every request. There is no account, no server of ours and no telemetry.
 
 ## Where the answers come from
 
 | Source | Used for |
 |---|---|
-| Canonical's daily security file | every CVE of every Ubuntu package, fixed or not |
-| GitHub Advisory Database, OSV | npm and Python packages |
-| The CVE project's daily files | CVEs that the package databases do not have yet |
+| Security data of Ubuntu, Debian and Alpine | system packages |
+| [OSV](https://osv.dev) and the GitHub Advisory Database | packages, plugins, runtimes, malicious packages |
+| The CVE project's daily files | vulnerabilities that the databases above do not have yet |
 | CISA's list | what is being exploited |
+| wordpress.org | which WordPress versions are insecure |
 
 A CVE record names a product, and unrelated products share names. It counts only if the record and the installed package
-name the same source repository; if that cannot be compared, the scan lists it as undecided.
+name the same source repository. If that cannot be compared, the result is listed as undecided.
 
 ## Used with an AI
 
 `skills/nopeday` is a skill for Claude Code. The program judges; the AI reads and explains. When no workaround is
 published, the AI may propose one, and `nopeday advise` checks the proposal: a quote must be word for word in a public
 source, and a measure needs its side effects, a way back and a way to confirm it. Everything else is labelled
-"AI SUGGESTION".
+"AI SUGGESTION", and nothing is executed.
 
 ## How well does it work?
 
-Measured on 2026-12-23 on one Ubuntu 24.04 (WSL) machine with about 2,100 distinct npm and Python packages.
+Measured on 2026-12-23, on one Ubuntu 24.04 machine (WSL) with about 2,100 distinct npm and Python packages.
 
 | Test | Result |
 |---|---|
-| 60 npm and Python CVEs not used in development, against a key built from the OSV archives with other code | 59 exact, 0 wrongly called safe, 1 false alarm |
-| 60 newly drawn ones after fixing that false alarm | 60 exact |
-| 24 random Ubuntu CVEs, against `pro fix --dry-run` | agrees on all 22 that `pro fix` answered |
+| Whole scan against a key built from the OSV archives with separate code | all 2,734 pairs of CVE and npm or Python package found. 279 more came from new CVE records that OSV did not have |
+| 60 npm and Python CVEs not used in development | 59 exact, 0 wrongly called safe, 1 false alarm; after fixing it, 60 of 60 new ones exact |
+| 24 random Ubuntu CVEs against `pro fix --dry-run` | agrees on all 22 that `pro fix` answered |
+| 10 container images against Grype, vulnerabilities with a fix | everything Grype found, except 5 in Python itself whose entries our source had withdrawn. nopeday listed 27 more, not all checked by hand |
+| Order of 8,914 pairs of Debian versions against `dpkg` | the same |
 
-For 14 very new CVEs that GitHub's reviewed database did not have yet, the version ranges were compared with the
-CVE records by hand and all fit. This tests finding and comparing versions. Whether something is running, whether it is reachable, and the quality of AI
-advice have no such measurement yet.
+Is it better than just asking an AI? For one CVE, hardly. Claude Code answered 13 new questions about this machine with
+and without nopeday, and both got every verdict right. With nopeday it took 52 instead of 81 seconds and cost a quarter
+less, and the list of affected copies was exact in 9 of 9 cases instead of 7. The comparison also uncovered a false
+alarm in nopeday, which is fixed; that case is counted with the fix. What an AI does not do for you is look at
+everything at once: a whole scan needs no AI at all.
+
+Not measured: how often "running" and "open to the network" are right, the quality of AI advice, WordPress sites and Ruby
+projects outside the tests, and any second machine. Please report what is wrong for you.
 
 ## Limits
 
-- Ubuntu only for system packages. No Go, Rust, Java, Ruby or PHP packages yet; they give UNKNOWN.
-- Not searched: container images, virtual machines, the Windows side of WSL, code bundled into other files.
-- "Running" means a program of the same project runs, not that the vulnerable function is reached.
-- Without root, sockets of other users' processes cannot be seen.
+- No Fedora, RHEL, SUSE or Arch system packages, and no Go or Rust programs yet.
+- Alpine publishes only vulnerabilities it has fixed.
+- The lists for Python, Node.js and PHP themselves are kept by Bitnami. For Python, 75 of 81 entries we could compare
+  agreed with the original CVE records.
+- Not searched: virtual machines, the Windows side of WSL, code bundled into other files, routers and other devices.
+- "Running" means that a program of the same project runs, not that the vulnerable function is reached.
+- Without root, network ports of other users' processes cannot be seen.
+- "Nothing found" never means "secure". It means that nothing known was found in the places searched.
+
+## License
+
+Apache-2.0

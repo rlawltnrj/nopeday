@@ -1,6 +1,6 @@
 ---
 name: nopeday
-description: Checks whether this computer is affected by a CVE or by recent vulnerabilities in general, and works out what to do until a patch is in. Use when the user names a CVE or GHSA ID, asks "am I affected?", "what is new that concerns me?", or needs a temporary mitigation.
+description: Checks whether this computer is affected by a CVE or by any known vulnerability (system packages, npm, Python, PHP, Java, Ruby, WordPress, containers), and works out what to do until a patch is in. Use when the user names a CVE or GHSA ID, asks "am I affected?", "what is new that concerns me?", or needs a temporary mitigation.
 ---
 
 # nopeday
@@ -8,7 +8,8 @@ description: Checks whether this computer is affected by a CVE or by recent vuln
 The program decides what is installed, affected, running and reachable. You explain it, and fill the gap when
 no source publishes a workaround. Never overrule its verdict from memory.
 
-1. No ID given: `nopeday scan`. An ID given: `nopeday check <ID> --json`.
+1. No ID given: `nopeday scan`; it can list many things, so start with URGENT and stop there unless asked for more.
+   An ID given: `nopeday check <ID> --json`.
 2. Start your answer with the verdict in plain words, in the user's language, then the one thing to do first.
    `unknown` is not "safe": say what could not be checked. `absent` means "not in the places searched".
 3. If a fix exists, give the command the program printed. Do not run it; the user does.

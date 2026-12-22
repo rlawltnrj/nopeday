@@ -4,18 +4,33 @@ build-backend = "hatchling.build"
 
 [project]
 name = "nopeday"
-version = "0.0.1"
-description = "Give it a CVE: is this machine affected, is it running, and what can you do until the patch is in?"
+version = "0.1.0"
+description = "Which known vulnerabilities concern this computer, and what to do until the patch is in"
 readme = "README.md"
 requires-python = ">=3.11"
 license = "Apache-2.0"
 dependencies = ["packaging>=23.0"]
+keywords = ["security", "vulnerability", "cve", "scanner", "mitigation", "wordpress", "docker"]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Environment :: Console",
+  "Intended Audience :: System Administrators",
+  "Operating System :: POSIX :: Linux",
+  "Topic :: Security",
+]
+
+[project.urls]
+Homepage = "https://github.com/rlawltnrj/nopeday"
+Changelog = "https://github.com/rlawltnrj/nopeday/blob/main/CHANGELOG.md"
 
 [project.optional-dependencies]
 dev = ["pytest>=8", "ruff>=0.6"]
 
 [project.scripts]
 nopeday = "nopeday.cli:main"
+
+[tool.hatch.build.targets.sdist]
+include = ["src", "tests", "docs", "skills", "README.md", "LICENSE", "CHANGELOG.md"]
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/nopeday"]
