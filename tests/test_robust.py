@@ -917,6 +917,15 @@ def test_names_in_records_and_on_disk(tmp_path):
         assert [(c.ecosystem, c.name) for c, _, relation in found if relation == fresh.CONFIRMED] == expected and len(found) == 1
 
 
+@pytest.mark.parametrize("repository, relation", [("acme/demo", fresh.CONFIRMED), ("else/other", fresh.OTHER), (None, fresh.POSSIBLE)])
+def test_an_address_in_lower_case(tmp_path, repository, relation):
+    folder = install_npm(tmp_path, "JSONDemo", "1.1.0")
+    (folder / "package.json").write_text(json.dumps({"name": "JSONDemo", "version": "1.1.0", "repository": repository}))
+    m = box(tmp_path)
+    record = {"references": ["https://github.com/acme/demo"], "affected": [{"product": "x", "packageURL": "pkg:npm/jsondemo"}]}
+    assert [(c.name, r) for c, _, r in fresh.match(record, fresh.by_name(m.inventory), m.inventory)] == [("JSONDemo", relation)]
+
+
 def test_a_namesake_does_not_widen_the_certain_range(tmp_path):
     install_npm(tmp_path, "demo", "1.1.0")
     m = box(tmp_path)

@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- `scan` finds npm packages with capitals in their name when a CVE record writes the address in lower case.
+
 ## 0.1.0 (2026-12-23)
 
 First release.

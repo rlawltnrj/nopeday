@@ -193,6 +193,10 @@ def match(
             exact = [key for key in (named, (named[0], named[1].lower())) if inventory.of(*key)]
             if exact:
                 add(exact[0], "address", product)
+            else:  # addresses are written in lower case, but "JSONStream" and "jsonstream" can be two packages
+                for key in names.get(named[1].lower(), []):
+                    if key[0] == named[0]:
+                        add(key, "name", product)
             keys = {key for key in keys if key[0] != named[0]}
         for key in keys:
             if key[0] == "runtime":
