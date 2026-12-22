@@ -82,7 +82,7 @@ def norm(ecosystem: str, name: str) -> str:
 
 
 _TYPES = {"npm": "npm", "pypi": "pypi", "composer": "composer", "maven": "maven", "gem": "rubygems",
-          "wordpress-plugin": "wordpress"}  # fmt: skip
+          "wordpress-plugin": "wordpress", "wordpress-theme": "wordpress"}  # fmt: skip
 _PLACES = ("github", "gitlab", "bitbucket", "generic", "software-id", "oci", "")  # they do not name a registry
 
 
@@ -95,7 +95,7 @@ def address(product: dict[str, Any]) -> tuple[str, str] | None:
     if ecosystem == "maven":
         return ecosystem, name.replace("/", ":")
     if ecosystem == "wordpress":
-        return ecosystem, "plugin/" + name.split("/")[-1].lower()
+        return ecosystem, m[1].lower().removeprefix("wordpress-") + "/" + name.split("/")[-1].lower()
     return (ecosystem, norm(ecosystem, name)) if ecosystem else ("", "")
 
 
@@ -355,6 +355,12 @@ class Collector:
                 component = self._component(record, "runtime", name, "CVE record")
                 component.ranges += spans
                 component.unreadable |= not clear
+        products = record.raw.get("affected") or []
+        if products and all(
+            map(runtime, products)
+        ):  # the project's advisory names a part of it, such as "ext-standard"
+            for key in [k for k in record.components if k[0] == "other"]:
+                del record.components[key]
         npm = record.components.get(("npm", "node"))
         if npm and ("runtime", "node") not in record.components:
             record.components["runtime", "node"] = dataclasses.replace(npm, ecosystem="runtime")

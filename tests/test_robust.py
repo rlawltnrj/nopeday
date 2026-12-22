@@ -678,7 +678,7 @@ def test_a_package_that_lies_about_its_name(tmp_path):
     entry = {"version": "1.1.0", "resolved": "https://registry.npmjs.org/evil/-/evil-1.1.0.tgz"}
     lock.write_text(json.dumps({"packages": {"node_modules/evil": entry}}))
     assert verdict({"cve_id": [advisory(name="evil")]}, box(tmp_path)).verdict == judge.PRESENT
-    entry["resolved"] = "https://registry.npmjs.org/@acme/harmless/-/harmless-1.1.0.tgz"  # npm install evil@npm:@acme/harmless
+    entry["resolved"] = "https://registry.npmjs.org/%40acme/harmless/-/harmless-1.1.0.tgz"  # npm install evil@npm:@acme/harmless
     lock.write_text(json.dumps({"packages": {"node_modules/evil": entry}}))
     assert verdict({"cve_id": [advisory(name="evil")]}, box(tmp_path)).verdict == judge.ABSENT
     assert verdict({"cve_id": [advisory(name="@acme/harmless")]}, box(tmp_path)).verdict == judge.PRESENT
@@ -887,7 +887,68 @@ def test_a_record_with_a_package_address(tmp_path):
     ((component, copies, relation),) = fresh.match(record, fresh.by_name(m.inventory), m.inventory)
     assert (component.name, len(copies), relation) == ("@acme/demo", 1, fresh.CONFIRMED)
     record["affected"][0] |= {"product": "demo", "packageURL": "pkg:cargo/demo"}  # a Rust package of that name
-    assert fresh.match(record, fresh.by_name(m.inventory), m.inventory) == []
+    assert [r for _, _, r in fresh.match(record, fresh.by_name(m.inventory), m.inventory)] == [fresh.OTHER]
+
+
+@pytest.mark.parametrize("repository, expected", [("acme/demo", [("possible", "unknown")]), ("acme/demo-py", [("possible", "unknown")]),
+                                                  ("else/demo", []), (None, [])])  # fmt: skip
+def test_the_same_code_in_another_registry(tmp_path, repository, expected):
+    # The Python package wasmtime holds the Rust one, which is the one that the CVE records give the address of.
+    folder = install_npm(tmp_path, "demo", "1.1.0")
+    (folder / "package.json").write_text(json.dumps({"name": "demo", "version": "1.1.0", "repository": repository}))
+    record = cve_record() | {"id": CVE, "title": "Bad", "text": "x", "severity": "high", "published": "2030-01-02", "workarounds": []}
+    record["affected"][0] |= {"packageURL": "pkg:cargo/demo-core", "product": "demo"}
+    client = Fake({})
+    client.cache = tmp_path / "cache"
+    client.keep(fresh.kept(client, dt.date(2030, 1, 2)), json.dumps([record]).encode())
+    result = scan.scan(client, box(tmp_path, tracker=Tracker("now")), 7, today=TODAY)
+    assert [(h.tier, h.finding.state) for h in result.hits] == expected
+    assert len(result.same_name) == (not expected)
+
+
+def test_names_in_records_and_on_disk(tmp_path):
+    inventory = machine.Inventory()
+    for eco, name in (("npm", "axios"), ("maven", "?:demo"), ("wordpress", "theme/astra"), ("pypi", "jupyterlab"), ("pypi", "notebook")):
+        inventory.add(Copy(eco, name, "/a/node_modules/x", "/a", "1.1.0", set()))
+    for product, expected in (({"packageURL": "pkg:npm/Axios"}, [("npm", "axios")]), ({"packageName": "org.acme:demo"}, [("maven", "org.acme:demo")]),
+                              ({"packageURL": "pkg:wordpress-theme/astra"}, [("wordpress", "theme/astra")]),
+                              ({"product": "jupyterlab", "packageURL": "pkg:pypi/notebook"}, [("pypi", "notebook")])):  # fmt: skip
+        found = fresh.match({"references": [], "affected": [product]}, fresh.by_name(inventory), inventory)
+        assert [(c.ecosystem, c.name) for c, _, relation in found if relation == fresh.CONFIRMED] == expected and len(found) == 1
+
+
+def test_a_namesake_does_not_widen_the_certain_range(tmp_path):
+    install_npm(tmp_path, "demo", "1.1.0")
+    m = box(tmp_path)
+    sure = {"product": "demo", "packageURL": "pkg:npm/demo", "versions": [{"version": "0", "lessThan": "1.0", "status": "affected"}]}
+    other = {"product": "demo", "versions": [{"version": "0", "lessThan": "9", "status": "affected"}]}
+    found = fresh.match({"references": [], "affected": [sure, other]}, fresh.by_name(m.inventory), m.inventory)
+    assert [judge.judge_fresh(copies[0], c, r, m).state for c, copies, r in found] == ["fixed", "unknown"]
+
+
+def test_a_record_with_addresses_in_two_registries(tmp_path):
+    folder = install_npm(tmp_path, "demo", "1.1.0")
+    (folder / "package.json").write_text('{"name": "demo", "version": "1.1.0", "repository": "acme/demo"}')
+    m = box(tmp_path)
+    affected = [{"product": "demo", "packageURL": f"pkg:{eco}/demo", "versions": [{"version": "0", "lessThan": end, "status": "affected"}]}
+                for eco, end in (("npm", "1.0"), ("cargo", "9"))]  # fmt: skip
+    record = {"references": ["https://github.com/acme/demo"], "affected": affected}
+    ((component, _, relation),) = fresh.match(record, fresh.by_name(m.inventory), m.inventory)
+    assert relation == fresh.CONFIRMED and component.ranges == [[("<", "1.0")]]
+
+
+def test_parts_of_php_are_php():
+    page = {"cveMetadata": {}, "containers": {"cna": own_record("PHP Group", "PHP", ("8.3.0", "8.3.38")) | {
+        "references": [{"url": "https://github.com/php/php-src/security/advisories/GHSA-2222-3333-4444"}]}}}  # fmt: skip
+    pages = {"cveawg": page, "repos/php/php-src": advisory(eco="other", name="ext-standard", rng="< 8.3.38")}
+    assert verdict(pages, runtime_box("php", "8.3.38")).verdict == judge.FIXED
+    assert verdict(pages, runtime_box("php", "8.3.30")).verdict == judge.PRESENT
+
+
+@pytest.mark.parametrize("low, high, empty", [("6.0.0-rc1", "5.4.13", True), ("v5.4.13", "5.4", True), ("2.0.0-beta1", "2.0.0", False),
+                                              ("1.0", "1.0.0", True), ("1.0", "1.0.1", False), ("abc", "1", False)])  # fmt: skip
+def test_empty_ranges(low, high, empty):
+    assert versions.is_empty([(">=", low), ("<", high)]) is empty
 
 
 def test_the_own_range_of_a_cve_goes_by_the_package_address():

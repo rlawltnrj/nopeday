@@ -80,6 +80,7 @@ class Scan:
     examined: dict[str, int] = field(default_factory=dict)
     images: list[str] = field(default_factory=list)
     gaps: list[str] = field(default_factory=list)  # what a source or an error kept from being checked this time
+    odd: dict[str, list[str]] = field(default_factory=dict)  # kind of error -> the entries that caused it
     lasting: list[str] = field(default_factory=list)  # what cannot be checked here, today or tomorrow
     notes: list[str] = field(default_factory=list)
 
@@ -113,8 +114,9 @@ def _one(scan: Scan, ident: str) -> Iterator[None]:
     try:
         yield
     except Exception as exc:
-        scan.gaps.append(t("{id} could not be compared, because its data is damaged ({error})",
-                           id=ident, error=type(exc).__name__))  # fmt: skip
+        names = scan.odd.setdefault(type(exc).__name__, [])
+        if ident not in names:
+            names.append(ident)
 
 
 def _judge_record(
@@ -577,6 +579,9 @@ def scan(
     if m.tracker:
         _stage(out, _unlisted, machines, m.tracker, today, out)
     out.lasting += judge.inventory_gaps(m.inventory)
+    for error, names in out.odd.items():
+        out.gaps.append(t("{count} entries could not be compared ({error}): {names}", count=len(names), error=error,
+                          names=", ".join(names[:6]) + (", ..." if names[6:] else "")))  # fmt: skip
     out.hits.sort(key=Hit.order)
     return out
 

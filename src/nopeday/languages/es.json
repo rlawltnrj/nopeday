@@ -180,7 +180,7 @@
  "the folder has this name, but the package in it calls itself {name}": "la carpeta tiene este nombre, pero el paquete que contiene se llama a sí mismo {name}",
  "the name and the version fit, but nothing confirms that it is the same project": "el nombre y la versión coinciden, pero nada confirma que sea el mismo proyecto",
  "update it by hand: the name of its folder has characters that cannot be shown": "actualícelo a mano: el nombre de su carpeta tiene caracteres que no se pueden mostrar",
- "the distribution lists this for its package {source}; nobody says which other builds are affected": "la distribución lo indica para su paquete {source}; nadie dice qué otras compilaciones están afectadas",
  "{distribution} lists {count} vulnerabilities for {name} that the list used for other builds does not have; ask about each with nopeday check: {names}": "{distribution} indica {count} vulnerabilidades de {name} que no están en la lista usada para otras compilaciones; consulte cada una con nopeday check: {names}",
- "{id} could not be compared, because its data is damaged ({error})": "no se pudo comparar {id}, porque sus datos están dañados ({error})"
+ "the distribution has an entry for its own package {source}; nobody says which other builds are affected": "la distribución solo se pronuncia sobre su propio paquete {source}; nadie dice qué otras compilaciones están afectadas",
+ "{count} entries could not be compared ({error}): {names}": "no se pudieron comparar {count} entradas ({error}): {names}"
 }

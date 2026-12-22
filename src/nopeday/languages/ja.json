@@ -180,7 +180,7 @@
  "the folder has this name, but the package in it calls itself {name}": "フォルダーはこの名前ですが、中のパッケージは {name} と名乗っています",
  "the name and the version fit, but nothing confirms that it is the same project": "名前とバージョンは一致しますが、同じプロジェクトだと確認できるものがありません",
  "update it by hand: the name of its folder has characters that cannot be shown": "手動で更新してください。フォルダー名に表示できない文字があります",
- "the distribution lists this for its package {source}; nobody says which other builds are affected": "ディストリビューションはこの脆弱性を自身のパッケージ {source} のものとしています。ほかのビルドが該当するかはどこにも書かれていません",
  "{distribution} lists {count} vulnerabilities for {name} that the list used for other builds does not have; ask about each with nopeday check: {names}": "{distribution} は {name} の脆弱性をさらに {count} 件挙げていますが、ほかのビルド用の一覧にはありません。nopeday check で 1 件ずつ確認してください: {names}",
- "{id} could not be compared, because its data is damaged ({error})": "{id} は公開データが壊れているため比較できませんでした ({error})"
+ "the distribution has an entry for its own package {source}; nobody says which other builds are affected": "ディストリビューションが判断しているのは自身のパッケージ {source} だけです。ほかのビルドが該当するかはどこにも書かれていません",
+ "{count} entries could not be compared ({error}): {names}": "{count} 件の項目を比較できませんでした ({error}): {names}"
 }

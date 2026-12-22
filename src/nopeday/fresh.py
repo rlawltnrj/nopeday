@@ -148,6 +148,15 @@ def _relation(mine: set[str], named: set[str]) -> str:
     return OTHER
 
 
+def _elsewhere(copy: Copy, repos: set[str]) -> str:
+    """
+    The record gives the address of a package in another registry. What is installed here may still hold the same code,
+    as the Python package wasmtime holds the Rust one, but its versions can count differently.
+    """
+    mine = repositories(copy)
+    return POSSIBLE if mine and repos and _relation(mine, repos) != OTHER else OTHER
+
+
 def match(
     record: dict[str, Any], names: dict[str, list[tuple[str, str]]], inventory: Inventory
 ) -> list[tuple[Component, list[Copy], str]]:
@@ -156,38 +165,54 @@ def match(
         [*record["references"], *(str(a.get("repo") or "") for a in record["affected"] if isinstance(a, dict))]
     )
     repos = {m.lower() for m in _REPO.findall(urls + " ")}
-    components: dict[tuple[str, str], Component] = {}
-    sure: set[tuple[str, str]] = set()  # the record names the package itself, not only something of that name
+    # One package can be listed several times, once for each series; and by its address, by its name or by the name
+    # it has in another registry, which are not equally sure.
+    components: dict[tuple[str, str], dict[str, Component]] = {}
+
+    def add(key: tuple[str, str], how: str, product: dict[str, Any]) -> None:
+        spans, clear = ranges(product)
+        component = components.setdefault(key, {}).setdefault(how, Component(*key, sources={"CVE record"}))
+        component.ranges += spans
+        component.unreadable |= not clear
+
     for product in record["affected"]:
         if not isinstance(product, dict):
             continue
-        labels = {str(product.get(k) or "").lower() for k in ("packageName", "product")} - {""}
-        if place := re.search(r"wordpress\.org/(plugin|theme)s", str(product.get("collectionURL") or "")):
-            labels = {f"{place[1]}/{str(product.get('packageName') or '').lower()}"}
-        keys = {k for label in labels for k in names.get(label, []) + names.get(norm("pypi", label), [])}
-        named = address(product)
-        if named is not None:
-            keys = {named} if inventory.of(*named) else set()
-        # "node" and "python" are too common as product names; only the projects' own records count for them.
-        keys = {k for k in keys if k[0] != "runtime"} | ({("runtime", runtime(product))} & inventory.copies.keys())
+        if ("runtime", runtime(product)) in inventory.copies:
+            # "node" and "python" are too common as product names; only the projects' own records count for them.
+            add(("runtime", runtime(product)), "address", product)
         registry = str(product.get("collectionURL") or "")
-        spans, clear = ranges(product)
+        labels = {str(product.get(k) or "") for k in ("packageName", "product")} - {""}
+        if place := re.search(r"wordpress\.org/(plugin|theme)s", registry):
+            labels = {f"{place[1]}/{product.get('packageName') or ''}"}
+        keys = {k for label in labels for form in (label.lower(), norm("pypi", label)) for k in names.get(form, [])}
+        # A jar may not say its group: "org.acme:demo" is then known as "?:demo".
+        keys |= {("maven", label) for label in labels if ":" in label and inventory.of("maven", label)}
+        named = address(product)
+        if named:
+            exact = [key for key in (named, (named[0], named[1].lower())) if inventory.of(*key)]
+            if exact:
+                add(exact[0], "address", product)
+            keys = {key for key in keys if key[0] != named[0]}
         for key in keys:
-            itself = key[0] == "runtime" or key == named or bool(_REGISTRY[key[0]].search(registry))
-            if registry and not itself and "github.com" not in registry:
-                continue  # it says itself that it is a package of another ecosystem
-            if itself or key[0] in _FULL_NAMES:
-                sure.add(key)
-            # One package can be listed several times, once for each series.
-            component = components.setdefault(key, Component(*key, sources={"CVE record"}))
-            component.ranges += spans
-            component.unreadable |= not clear
+            if key[0] == "runtime":
+                continue
+            itself = bool(_REGISTRY[key[0]].search(registry))
+            if named or registry and not itself and "github.com" not in registry:
+                add(key, "elsewhere", product)
+            else:
+                add(key, "address" if itself or key[0] in _FULL_NAMES else "name", product)
     found = []
-    for key, component in components.items():
-        groups: dict[str, list[Copy]] = {}
-        for copy in inventory.of(*key):
-            groups.setdefault(CONFIRMED if key in sure else _relation(repositories(copy), repos), []).append(copy)
-        found += [(component, group, relation) for relation, group in groups.items()]
+    for key, parts in components.items():
+        for how, component in parts.items():
+            if how == "elsewhere" and "address" in parts:
+                continue  # the record names both, each with its own versions
+            groups: dict[str, list[Copy]] = {}
+            for copy in inventory.of(*key):
+                relation = (CONFIRMED if how == "address" else _elsewhere(copy, repos) if how == "elsewhere"
+                            else _relation(repositories(copy), repos))  # fmt: skip
+                groups.setdefault(relation, []).append(copy)
+            found += [(component, group, relation) for relation, group in groups.items()]
     return found
 
 

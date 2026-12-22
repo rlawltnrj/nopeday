@@ -475,8 +475,8 @@ def unlisted_runtimes(answers: dict[str, Status], record: Record, m: Machine) ->
             continue
         for copy in m.inventory.copies.get(("runtime", name), []):
             if not of_distribution(copy.owner, m.tracker):
-                why = t("the distribution lists this for its package {source}; nobody says which other builds are "
-                        "affected", source=source)  # fmt: skip
+                why = t("the distribution has an entry for its own package {source}; nobody says which other builds "
+                        "are affected", source=source)  # fmt: skip
                 out.append(Finding(copy.name, copy.path, copy.version or "?", "unknown", why=why, kind="runtime",
                                    image=m.image, root=copy.root))  # fmt: skip
     return out

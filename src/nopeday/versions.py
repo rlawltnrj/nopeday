@@ -188,14 +188,16 @@ def satisfies(ecosystem: str, version: str, constraints: list[Constraint]) -> bo
 def is_empty(constraints: list[Constraint]) -> bool:
     """A range that nothing can be in, such as >= 5.4, < 5.4. Its author meant something else."""
 
-    def numbers(*ops: str) -> list[tuple[int, ...]]:
-        found = [v for op, v in constraints if op in ops and re.fullmatch(r"\d+(\.\d+)*", v)]
-        return [tuple(int(n) for n in re.sub(r"(\.0+)+$", "", v).split(".")) for v in found]
+    def numbers(*ops: str) -> list[tuple[tuple[int, ...], bool]]:
+        """The leading numbers, and whether there is anything else such as "-rc1"."""
+        found = [m for op, v in constraints if op in ops and (m := re.match(r"[vV]?(\d+(?:\.\d+)*)(.*)", v, re.DOTALL))]
+        return [(tuple(int(n) for n in re.sub(r"(\.0+)+$", "", m[1]).split(".")), bool(m[2])) for m in found]
 
     start, end = numbers(">=", ">"), numbers("<", "<=")
     if not start or not end:
         return False
-    return max(start) > min(end) or max(start) == min(end) and any(op in "<>" for op, _ in constraints)
+    (low, more), (high, less) = max(start), min(end)
+    return low > high or low == high and not (more or less) and any(op in "<>" for op, _ in constraints)
 
 
 def lowest(ecosystem: str, versions: list[str]) -> str | None:

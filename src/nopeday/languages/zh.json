@@ -180,7 +180,7 @@
  "the folder has this name, but the package in it calls itself {name}": "文件夹是这个名称，但其中的软件包自称 {name}",
  "the name and the version fit, but nothing confirms that it is the same project": "名称和版本都符合，但没有依据能确认是同一个项目",
  "update it by hand: the name of its folder has characters that cannot be shown": "请手动更新：其文件夹名称含有无法显示的字符",
- "the distribution lists this for its package {source}; nobody says which other builds are affected": "发行版称其软件包 {source} 存在此漏洞；其他来源的版本是否受影响，没有任何资料说明",
  "{distribution} lists {count} vulnerabilities for {name} that the list used for other builds does not have; ask about each with nopeday check: {names}": "{distribution} 还列出了 {name} 的 {count} 个漏洞，而用于其他来源版本的清单中没有；请用 nopeday check 逐个查询：{names}",
- "{id} could not be compared, because its data is damaged ({error})": "{id} 的公开数据已损坏，无法比较（{error}）"
+ "the distribution has an entry for its own package {source}; nobody says which other builds are affected": "发行版只对自己的软件包 {source} 作了判断；其他来源的版本是否受影响，没有任何资料说明",
+ "{count} entries could not be compared ({error}): {names}": "有 {count} 个条目无法比较（{error}）：{names}"
 }

@@ -89,7 +89,8 @@ compares them here. What the sources can see:
 | wordpress.org | which WordPress versions are insecure |
 
 A CVE record names a product, and unrelated products share names. It counts only if the record names the package in
-its registry, or the same source repository as the installed package. If that cannot be compared, the result is listed as undecided.
+its registry, or the same source repository as the installed package. If that cannot be compared, or if the record means
+the same project in another registry, the result is listed as undecided.
 
 ## Used with an AI
 
@@ -110,7 +111,7 @@ Measured on 2026-12-23, on one Ubuntu 24.04 machine (WSL) with about 2,100 disti
 
 | Test | Result |
 |---|---|
-| Whole scan against a key built from the OSV archives with separate code | all 2,734 pairs of CVE and npm or Python package found. 357 more: 341 came from new CVE records that OSV did not have, the others from entries and programs that are newer than the key |
+| Whole scan against a key built from the OSV archives with separate code | all 2,734 pairs of CVE and npm or Python package found. about 360 more, nearly all from new CVE records that OSV did not have |
 | 60 npm and Python CVEs not used in development | 59 exact, 0 wrongly called safe, 1 false alarm; after fixing it, 60 of 60 new ones exact |
 | 24 random Ubuntu CVEs against `pro fix --dry-run` | agrees on all 22 that `pro fix` answered |
 | 10 container images against Grype, vulnerabilities with a fix | everything Grype found, except 5 in Python itself whose entries our source had withdrawn. 70 more: 61 published in the last two weeks that Grype did not have yet (30 of them the same 15 of PHP in two images), 4 that only Ubuntu Pro has fixed, and 5 in Python itself, of which at least 1 is a false alarm |

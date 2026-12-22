@@ -359,8 +359,8 @@ def _fetched(lock: str, changed: int) -> dict[str, str]:
     except (packages.Unreadable, KeyError, TypeError, AttributeError):
         return out
     for folder, entry in entries:
-        if isinstance(entry, dict) and (m := _RESOLVED.fullmatch(str(entry.get("resolved")))):
-            out[folder] = unquote(m[1])
+        if isinstance(entry, dict) and (m := _RESOLVED.fullmatch(unquote(str(entry.get("resolved"))))):
+            out[folder] = m[1]
     return out
 
 
