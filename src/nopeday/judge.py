@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import dataclasses
+import datetime as dt
 import functools
 import os
 import pwd
@@ -110,11 +111,14 @@ class Report:
 
 _PHP = r"(?:php|apache2|httpd|lsphp|litespeed|frankenphp)"
 RUNTIMES = {
-    "npm": r"(?:node|nodejs|bun|deno|npm|npx|next|vite)",
+    "npm": r"(?:node|nodejs|bun|deno|npm|npx|next|vite)(?![a-z_])",  # not node_exporter
     "pypi": r"(?:python|pypy)",
     "composer": _PHP,
     "wordpress": _PHP,
     "maven": r"(?:java|jsvc)",
+    "node": r"node(?:js)?(?![a-z_])",
+    "python": r"(?:python|pypy)",
+    "php": r"(?:ls)?php",
     "rubygems": r"(?:ruby|puma|unicorn|passenger|rails|bundle)",
 }
 KERNEL_FIX = "sudo apt update && sudo apt full-upgrade"
@@ -144,7 +148,7 @@ def users_of(copy: Copy, procs: list[Process], web: Collection[str] = ()) -> tup
     line may use the one while the kernel reports the other. web: folders that web roots link to.
     """
     hits, unsure = [], False
-    kind, root = copy.name if copy.ecosystem == "runtime" else RUNTIMES[copy.ecosystem], copy.root
+    kind, root = RUNTIMES[copy.name if copy.ecosystem == "runtime" else copy.ecosystem], copy.root
     roots = {root, _real(root)}
 
     def within(path: str | None) -> bool:
@@ -227,6 +231,8 @@ def _target(copy: Copy, component: Component) -> str:
             return f">{highest(copy.ecosystem, bad)}" if bad else ""
     except BadVersion:
         pass
+    if target in component.exact or any(constraints and inside(constraints) for constraints in component.ranges):
+        return ""  # the end of one range lies in another that has no end; "every version" only means no end was named
     return target
 
 
@@ -448,10 +454,32 @@ def vulnerable(copy: Copy, target: str, m: Machine, why: str) -> Finding:
 
 
 def copies_of(component: Component, inventory: Inventory) -> list[Copy]:
-    found = list(inventory.copies.get((component.ecosystem, component.name), []))
-    if component.ecosystem == "maven":
-        found += inventory.copies.get(("maven", "?:" + component.name.split(":")[-1]), [])
-    return found
+    return inventory.of(component.ecosystem, component.name)
+
+
+RUNTIME_SOURCES = {"node": r"nodejs", "python": r"python\d\.\d+", "php": r"php\d\.\d"}
+
+
+def unlisted_runtimes(answers: dict[str, Status], record: Record, m: Machine) -> list[Finding]:
+    """
+    The distribution says that a vulnerability is in Node.js, Python or PHP, and nobody says it of the builds that did
+    not come from the distribution. They contain more than it: Node.js brings its own OpenSSL, for example.
+    """
+    out = []
+    for name, pattern in RUNTIME_SOURCES.items():
+        # "Not affected" is about the distribution's version. Node.js from elsewhere holds libraries which that one shares
+        # with the system, so for it even this leaves the question open.
+        source = next((s for s in sorted(answers) if re.fullmatch(pattern, s)
+                       and (name == "node" or answers[s].state != "not-vulnerable")), None)  # fmt: skip
+        if source is None or ("runtime", name) in record.components:
+            continue
+        for copy in m.inventory.copies.get(("runtime", name), []):
+            if not of_distribution(copy.owner, m.tracker):
+                why = t("the distribution lists this for its package {source}; nobody says which other builds are "
+                        "affected", source=source)  # fmt: skip
+                out.append(Finding(copy.name, copy.path, copy.version or "?", "unknown", why=why, kind="runtime",
+                                   image=m.image, root=copy.root))  # fmt: skip
+    return out
 
 
 def namesakes(component: Component, record: Record, m: Machine) -> list[Finding]:
@@ -678,6 +706,7 @@ def judge(record: Record, m: Machine) -> Report:
     for component in here:
         found = [judge_copy(copy, component, m) for copy in copies_of(component, m.inventory)]
         report.findings += [f for f in [*found, *namesakes(component, record, m)] if f]
+    report.findings += unlisted_runtimes(answers, record, m)
     if here:
         labels = ", ".join(f"{c.name} ({c.ecosystem})" for c in here[:8]) + (", ..." if len(here) > 8 else "")
         folders = ", ".join(r for r in m.inventory.roots if r not in m.inventory.denied)
@@ -689,12 +718,16 @@ def judge(record: Record, m: Machine) -> Report:
     needed = {"api.osv.dev", "cveawg.mitre.org"}
     if not is_kernel and all(c.sources == {"CVE record"} for c in components):
         needed.add("api.github.com")
-    if m.system and m.system[0] == "ubuntu" and not answers:
+    # Ubuntu's page of a single CVE is newer than its file, which is enough for the older ones.
+    recent = not m.tracker or not record.published or record.published >= str(dt.date.today() - dt.timedelta(days=30))
+    if m.system and m.system[0] == "ubuntu" and not answers and recent:
         needed.add("ubuntu.com")
     if missing := sorted(needed & record.silent):
         report.gaps.append(
             t("not every source answered, so something may be missing: {names}", names=", ".join(missing))
         )
+    for name in RUNTIME_SOURCES.keys() & {n for eco, n in record.components if eco == "runtime"}:
+        names |= {s for s in m.packages or {} if re.fullmatch(RUNTIME_SOURCES[name], s)}
     _judge_system(report, m, answers, names, is_kernel)
     if is_kernel:
         report.findings.append(judge_kernel(record, m, answers))
@@ -703,9 +736,11 @@ def judge(record: Record, m: Machine) -> Report:
     if other := sorted({f"{c.name} ({c.ecosystem})" for c in components if c.ecosystem not in ON_DISK}):
         report.gaps.append(t("cannot look for {names}", names=", ".join(other[:6])))
     matched = False
-    if not components and record.raw:
+    if record.raw and all(c.sources == {"CVE record"} for c in components):
         # Too new for the package databases, but the CVE record may name something that is installed.
         for component, copies, relation in fresh.match(record.raw, fresh.by_name(m.inventory), m.inventory):
+            if (component.ecosystem, component.name) in record.components:
+                continue
             report.findings += [f for c in copies if (f := judge_fresh(c, component, relation, m))]
             matched |= relation == fresh.CONFIRMED
             if relation == fresh.OTHER:
@@ -730,11 +765,14 @@ def judge_image(record: Record, m: Machine, report: Report) -> None:
     found = [f for c in components for x in copies_of(c, m.inventory)
              if not of_distribution(x.owner, m.tracker) and (f := judge_copy(x, c, m))]  # fmt: skip
     found += [f for c in components for f in namesakes(c, record, m)]
-    if not record.components and record.raw:
+    if record.raw and all(c.sources == {"CVE record"} for c in record.components.values()):
         for component, copies, relation in fresh.match(record.raw, fresh.by_name(m.inventory), m.inventory):
+            if (component.ecosystem, component.name) in record.components:
+                continue
             found += [f for c in copies if not of_distribution(c.owner, m.tracker)
                       and (f := judge_fresh(c, component, relation, m))]  # fmt: skip
     answers = tracker_answers(record, m)
+    found += unlisted_runtimes(answers, record, m)
     for source in sorted(answers.keys() & (m.packages or {}).keys()):
         found += [judge_package(e, answers[source], m) for e in m.packages[source]
                   if not (machine.is_kernel(e) or machine.is_kernel_side_package(e) or m.nodesource(e))]  # fmt: skip
@@ -799,4 +837,4 @@ def _judge_system(report: Report, m: Machine, answers: dict[str, Status], names:
         # Too new for the distribution's data: a package of the same name may well be affected.
         for name in sorted(names):
             for source in sorted({name, f"node-{name}", f"python-{name}", f"ruby-{name}"} & m.packages.keys()):
-                report.findings += [judge_package(entry, None, m) for entry in m.packages[source]]
+                report.findings += [judge_package(e, None, m) for e in m.packages[source] if not m.nodesource(e)]

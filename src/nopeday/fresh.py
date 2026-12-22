@@ -23,7 +23,7 @@ from typing import Any
 from .machine import Copy, Inventory
 from .net import Client, SourceError
 from .packages import Unreadable, load_json
-from .record import Component, norm, ranges
+from .record import Component, address, norm, ranges, runtime
 
 BASE = "https://github.com/CVEProject/cvelistV5/releases/download"
 LATEST = "https://api.github.com/repos/CVEProject/cvelistV5/releases?per_page=1"
@@ -152,33 +152,42 @@ def match(
     record: dict[str, Any], names: dict[str, list[tuple[str, str]]], inventory: Inventory
 ) -> list[tuple[Component, list[Copy], str]]:
     """(component, copies, relation) for every installed package this record may be about."""
-    found = []
-    seen = set()
     urls = " ".join(
         [*record["references"], *(str(a.get("repo") or "") for a in record["affected"] if isinstance(a, dict))]
     )
     repos = {m.lower() for m in _REPO.findall(urls + " ")}
+    components: dict[tuple[str, str], Component] = {}
+    sure: set[tuple[str, str]] = set()  # the record names the package itself, not only something of that name
     for product in record["affected"]:
         if not isinstance(product, dict):
             continue
         labels = {str(product.get(k) or "").lower() for k in ("packageName", "product")} - {""}
         if place := re.search(r"wordpress\.org/(plugin|theme)s", str(product.get("collectionURL") or "")):
             labels = {f"{place[1]}/{str(product.get('packageName') or '').lower()}"}
-        for key in {k for label in labels for k in names.get(label, []) + names.get(norm("pypi", label), [])} - seen:
-            seen.add(key)
-            copies = inventory.copies[key]
-            registry = str(product.get("collectionURL") or "")
-            if key[0] == "runtime":
-                continue  # "node" and "python" are too common as product names
-            if registry and not _REGISTRY[key[0]].search(registry) and "github.com" not in registry:
+        keys = {k for label in labels for k in names.get(label, []) + names.get(norm("pypi", label), [])}
+        named = address(product)
+        if named is not None:
+            keys = {named} if inventory.of(*named) else set()
+        # "node" and "python" are too common as product names; only the projects' own records count for them.
+        keys = {k for k in keys if k[0] != "runtime"} | ({("runtime", runtime(product))} & inventory.copies.keys())
+        registry = str(product.get("collectionURL") or "")
+        spans, clear = ranges(product)
+        for key in keys:
+            itself = key[0] == "runtime" or key == named or bool(_REGISTRY[key[0]].search(registry))
+            if registry and not itself and "github.com" not in registry:
                 continue  # it says itself that it is a package of another ecosystem
-            named = bool(_REGISTRY[key[0]].search(registry)) or key[0] in _FULL_NAMES
-            spans, clear = ranges(product)
-            component = Component(key[0], key[1], spans, unreadable=not clear, sources={"CVE record"})
-            groups: dict[str, list[Copy]] = {}
-            for copy in copies:
-                groups.setdefault(CONFIRMED if named else _relation(repositories(copy), repos), []).append(copy)
-            found += [(component, group, relation) for relation, group in groups.items()]
+            if itself or key[0] in _FULL_NAMES:
+                sure.add(key)
+            # One package can be listed several times, once for each series.
+            component = components.setdefault(key, Component(*key, sources={"CVE record"}))
+            component.ranges += spans
+            component.unreadable |= not clear
+    found = []
+    for key, component in components.items():
+        groups: dict[str, list[Copy]] = {}
+        for copy in inventory.of(*key):
+            groups.setdefault(CONFIRMED if key in sure else _relation(repositories(copy), repos), []).append(copy)
+        found += [(component, group, relation) for relation, group in groups.items()]
     return found
 
 

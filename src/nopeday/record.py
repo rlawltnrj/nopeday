@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import dataclasses
 import re
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Any
+from urllib.parse import unquote
 
 from .net import Client, SourceError
 from .ubuntu import Tracker
@@ -79,6 +81,34 @@ def norm(ecosystem: str, name: str) -> str:
     return name.lower() if ecosystem == "composer" else name
 
 
+_TYPES = {"npm": "npm", "pypi": "pypi", "composer": "composer", "maven": "maven", "gem": "rubygems",
+          "wordpress-plugin": "wordpress"}  # fmt: skip
+_PLACES = ("github", "gitlab", "bitbucket", "generic", "software-id", "oci", "")  # they do not name a registry
+
+
+def address(product: dict[str, Any]) -> tuple[str, str] | None:
+    """What "packageURL" says: pkg:npm/%40scope/name. ("", "") for a registry nopeday does not read; None: nothing."""
+    m = re.match(r"pkg:([\w.+-]*)/+([^?#]+)", str(product.get("packageURL") or ""))
+    if not m or m[1].lower() in _PLACES:
+        return None
+    ecosystem, name = _TYPES.get(m[1].lower(), ""), unquote(re.sub(r"(?<=[^/])@[^/]*$", "", m[2].strip("/")))
+    if ecosystem == "maven":
+        return ecosystem, name.replace("/", ":")
+    if ecosystem == "wordpress":
+        return ecosystem, "plugin/" + name.split("/")[-1].lower()
+    return (ecosystem, norm(ecosystem, name)) if ecosystem else ("", "")
+
+
+def runtime(product: dict[str, Any]) -> str:
+    """Python, Node.js or PHP itself, when a CVE record of their own projects names it; "" for anything else."""
+    vendor, name = (str(product.get(k) or "").strip().lower() for k in ("vendor", "product"))
+    if vendor in ("nodejs", "node.js", "openjs foundation") and name in ("node", "nodejs", "node.js"):
+        return "node"
+    if vendor in ("php group", "the php group", "php") and name == "php":
+        return "php"
+    return "python" if vendor == "python software foundation" and name in ("cpython", "python") else ""
+
+
 def ranges(product: dict[str, Any]) -> tuple[list[list[Constraint]], bool]:
     """(affected ranges, whether every entry could be read)."""
     out: list[list[Constraint]] = []
@@ -98,8 +128,8 @@ def ranges(product: dict[str, Any]) -> tuple[list[list[Constraint]], bool]:
             else:
                 low = [] if start in ("0", "*", "", "n/a", "unspecified") else [(">=" if end else "=", start)]
                 high = [end] if end and end[1] != "*" else []
-                if end == ("<", start):
-                    low = []  # "version 5.4.13, less than 5.4.13" is how some say "before 5.4.13"
+                if end and end[0] == "<" and end[1].lstrip("vV") == start.lstrip("vV"):
+                    low = []  # "version 5.4.13, less than 5.4.13" is how some, such as Chrome, say "before 5.4.13"
                 if is_empty([*low, *high]):
                     raise BadVersion(start)
                 out.append([*low, *high])
@@ -145,13 +175,17 @@ def _own_ranges(record: Record, component: Component) -> list[list[Constraint]]:
     """The versions the CVE record itself gives for this package."""
     products = record.raw.get("affected") or []
     last = re.split(r"[/:]", component.name)[-1].lower()
+    out: list[list[Constraint]] = []
     for product in products:
         labels = {str(product.get(k) or "").lower() for k in ("packageName", "product")}
-        if {component.name.lower(), last} & (labels | {norm("pypi", x) for x in labels}) or len(products) == 1:
+        named = address(product)
+        fits = {component.name.lower(), last} & (labels | {norm("pypi", x) for x in labels}) or len(products) == 1
+        if named == (component.ecosystem, component.name) if named else fits:
             spans, clear = ranges(product)
-            if clear:
-                return spans
-    return []
+            if not clear:
+                return []
+            out += spans  # one product can be listed several times, once for each series
+    return out
 
 
 class Collector:
@@ -307,6 +341,23 @@ class Collector:
             component = self._component(record, "wordpress", name, "CVE record")
             component.ranges, component.unreadable = (spans, False) if clear else ([], True)
 
+    def _runtimes(self, record: Record) -> None:
+        """
+        New vulnerabilities in Python, Node.js and PHP themselves. Bitnami, whose lists are used for them, is days
+        behind; until then the projects' own CVE records count, and what GitHub lists as the npm package "node".
+        """
+        listed = {name for eco, name in record.components if eco == "runtime"}
+        for product in record.raw.get("affected") or []:
+            name = runtime(product)
+            if name and name not in listed:
+                spans, clear = ranges(product)
+                component = self._component(record, "runtime", name, "CVE record")
+                component.ranges += spans
+                component.unreadable |= not clear
+        npm = record.components.get(("npm", "node"))
+        if npm and ("runtime", "node") not in record.components:
+            record.components["runtime", "node"] = dataclasses.replace(npm, ecosystem="runtime")
+
     def _ubuntu(self, record: Record, data: dict) -> None:
         record.ubuntu = data
         url = f"https://ubuntu.com/security/{record.cve}"
@@ -369,6 +420,7 @@ class Collector:
                 if isinstance(data, dict):
                     self._alias(record, data)
         self._plugins(record)
+        self._runtimes(record)
         for component in record.components.values():
             component.settle()
         kev = got.get("kev")

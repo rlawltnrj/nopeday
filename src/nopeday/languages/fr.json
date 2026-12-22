@@ -179,5 +179,7 @@
  "(run it as the user {name}, who owns the folder)": "(à lancer en tant qu'utilisateur {name}, propriétaire du dossier)",
  "the folder has this name, but the package in it calls itself {name}": "le dossier porte ce nom, mais le paquet qu'il contient se nomme lui-même {name}",
  "the name and the version fit, but nothing confirms that it is the same project": "le nom et la version correspondent, mais rien ne confirme qu'il s'agit du même projet",
- "update it by hand: the name of its folder has characters that cannot be shown": "à mettre à jour à la main : le nom de son dossier contient des caractères impossibles à afficher"
+ "update it by hand: the name of its folder has characters that cannot be shown": "à mettre à jour à la main : le nom de son dossier contient des caractères impossibles à afficher",
+ "the distribution lists this for its package {source}; nobody says which other builds are affected": "la distribution l'indique pour son paquet {source} ; personne ne dit quelles autres versions compilées sont touchées",
+ "{distribution} lists {count} vulnerabilities for {name} that the list used for other builds does not have; ask about each with nopeday check: {names}": "{distribution} indique {count} vulnérabilités de {name} absentes de la liste utilisée pour les autres versions compilées ; vérifiez chacune avec nopeday check : {names}"
 }

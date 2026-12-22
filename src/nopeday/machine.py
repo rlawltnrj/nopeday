@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import contextlib
 import csv
 import datetime as dt
 import fnmatch
+import functools
 import gzip
 import ipaddress
 import os
@@ -168,6 +170,13 @@ class Inventory:
             return
         self.copies[copy.ecosystem, copy.name].append(copy)
 
+    def of(self, ecosystem: str, name: str) -> list[Copy]:
+        """Copies of a package, with the jars of that name that do not say which group they belong to."""
+        found = list(self.copies.get((ecosystem, name), []))
+        if ecosystem == "maven":
+            found += self.copies.get(("maven", "?:" + name.split(":")[-1]), [])
+        return found
+
 
 # A folder name may have a line break in it.
 _DIST = re.compile(r"(.+?)-(\d[^-]*)(?:-py\d.*)?\.(?:dist|egg)-info", re.DOTALL)
@@ -210,16 +219,20 @@ def _units(roots: list[str], found: Inventory) -> list[str]:
     kinds = dict(_mounts())
     below = {m for m in kinds if any(m.startswith(r.rstrip("/") + "/") for r in roots)}
     found.skipped_mounts = sorted(m for m in below if kinds[m] not in LOCAL_DISKS)
+    found.web |= {os.path.realpath(w) for w in WEB_ROOTS if os.path.islink(w)}
     return sorted((set(units) | below) - set(found.skipped_mounts))
 
 
-def _linked(links: list[str], found: Inventory, searched: set[str]) -> list[str]:
+def _linked(links: list[str], found: Inventory, searched: set[str], deadline: float) -> list[str]:
     """
     Links that lead out of the searched folders, as in /var/www/shop -> /data/shop. They are searched under the name
     of the link, because web servers and commands use that one.
     """
     kinds, out = dict(_mounts()), []
-    for link in sorted(links, key=lambda p: (not _within(p, WEB_ROOTS), p)):
+    for n, link in enumerate(sorted(links, key=lambda p: (not _within(p, WEB_ROOTS), p))):
+        if n % 1000 == 999 and time.monotonic() > deadline:
+            found.complete = False
+            break
         real = os.path.realpath(link)
         if real == "/" or not os.path.isdir(real):
             continue
@@ -233,6 +246,12 @@ def _linked(links: list[str], found: Inventory, searched: set[str]) -> list[str]
         if disk in LOCAL_DISKS:
             searched.add(real)
             out.append(link)
+            for below in sorted(m for m in kinds if m != real and _within(m, [real]) and m not in searched):
+                if kinds[below] in LOCAL_DISKS:  # find stays on one disk
+                    searched.add(below)
+                    out.append(link + below.removeprefix(real))
+                elif below not in found.skipped_mounts:
+                    found.skipped_mounts.append(below)
         elif disk not in ("9p", "drvfs") and real not in found.skipped_mounts:  # the Windows side is never searched
             found.skipped_mounts.append(real)
     return out
@@ -292,7 +311,7 @@ def inventory(roots: list[str], budget: float = 90) -> Inventory:
         results = list(pool.map(lambda job: _find(job[0], deadline, job[1]), jobs))
         fresh, searched, seen = results, set(), set()
         while True:  # what is linked can hold links again; no folder is searched twice
-            links = _linked([p for paths, _, _ in fresh for p in paths if os.path.islink(p)], found, searched)
+            links = _linked([p for paths, _, _ in fresh for p in paths if os.path.islink(p)], found, searched, deadline)
             if not links:
                 break
             fresh = list(pool.map(lambda link: _find(link + "/", deadline), links))
@@ -331,6 +350,20 @@ def _safely(found: Inventory, path: str, reader: Callable[[str], list[Copy] | No
         return None
 
 
+@functools.lru_cache(4)
+def _fetched(lock: str, changed: int) -> dict[str, str]:
+    """What npm downloaded for each folder of node_modules, by its lock file."""
+    out = {}
+    try:
+        entries = packages.load_json(lock)["packages"].items()
+    except (packages.Unreadable, KeyError, TypeError, AttributeError):
+        return out
+    for folder, entry in entries:
+        if isinstance(entry, dict) and (m := _RESOLVED.fullmatch(str(entry.get("resolved")))):
+            out[folder] = unquote(m[1])
+    return out
+
+
 _RESOLVED = re.compile(r"https?://[^/]+/(?:[^@]*/)?((?:@[^/]+/)?[^/]+)/-/[^/]+\.tgz")
 
 
@@ -350,15 +383,11 @@ def _npm(path: str) -> list[Copy]:
     except (packages.Unreadable, AttributeError):
         pass  # reported as "version could not be read" if anything is known about a package of this name
     root = m[1] or "/"
-    if name == m[2]:
-        return [Copy("npm", name, folder, root, version)]
-    try:
-        entry = packages.load_json(os.path.join(root, "node_modules", ".package-lock.json"))["packages"]
-        fetched = _RESOLVED.fullmatch(entry[os.path.relpath(folder, root)]["resolved"])
-    except (packages.Unreadable, KeyError, TypeError, ValueError):
-        fetched = None
-    if fetched:
-        return [Copy("npm", unquote(fetched[1]), folder, root, version)]
+    lock, fetched = os.path.join(root, "node_modules", ".package-lock.json"), None
+    with contextlib.suppress(OSError):
+        fetched = _fetched(lock, os.stat(lock).st_mtime_ns).get(os.path.relpath(folder, root))
+    if fetched or name == m[2]:
+        return [Copy("npm", fetched or name, folder, root, version)]
     return [Copy("npm", name, folder, root, version), Copy("npm", m[2], folder, root, version, calls_itself=name)]
 
 

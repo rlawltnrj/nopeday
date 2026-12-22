@@ -597,7 +597,10 @@ def test_the_distribution_does_not_speak_for_other_packages(tmp_path, no_dpkg): 
     m = box(tmp_path, tracker=known, packages={"other": [machine.Installed("other", "1.0-1", ["other"])]})
     assert verdict({"api.github.com": SourceError("down")}, m).verdict == judge.UNKNOWN
     m = box(tmp_path, tracker=Tracker("now"))
-    assert verdict({"cve_id": [advisory(rng="< 1.0.0")], "ubuntu.com": SourceError("down")}, m).verdict == judge.UNKNOWN
+    for day, expected in (("2030-01-02", judge.UNKNOWN), ("2020-01-02", judge.FIXED)):  # its file has the older ones
+        page = {"cveMetadata": {"datePublished": day}, "containers": {"cna": {}}}
+        pages = {"cve_id": [advisory(rng="< 1.0.0")], "ubuntu.com": SourceError("down"), "cveawg": page}
+        assert verdict(pages, m).verdict == expected
 
 
 @pytest.mark.parametrize("name", ["\u3000shop", "a\u00a0b", os.fsdecode(b"caf\xe9")])
@@ -724,3 +727,173 @@ def test_node_from_nodesource_is_judged_as_a_runtime(no_dpkg):  # noqa: F811
         report_ = verdict(pages, m)
         assert report_.verdict == expected and len(report_.findings) == 1
     assert "apt install nodejs" in verdict({"osv.dev": bitnami}, m).findings[0].fix
+
+
+# --- third review: Python, Node.js and PHP themselves
+
+
+def own_record(vendor, product, *spans, **more):
+    versions = [{"version": a, "lessThan": b, "status": "affected", "versionType": "semver"} for a, b in spans]
+    return {"affected": [{"vendor": vendor, "product": product, "versions": versions, **more}], "references": []}
+
+
+def runtime_box(name, version, root="/opt/x", **more):
+    m = box(tracker=more.pop("tracker", Tracker("now")), **more)
+    m.inventory.add(Copy("runtime", name, root, root, version))
+    return m
+
+
+@pytest.mark.parametrize("vendor, product, name", [("nodejs", "node", "node"), ("PHP Group", "PHP", "php"),
+                                                   ("Python Software Foundation", "CPython", "python")])  # fmt: skip
+def test_new_vulnerabilities_of_the_runtimes_themselves(tmp_path, vendor, product, name):
+    own = own_record(vendor, product, ("0", "8.2.37"), ("8.3.0", "8.3.38"))
+    for version, expected in (("8.2.30", judge.PRESENT), ("8.3.38", judge.FIXED)):
+        page = {"cveMetadata": {}, "containers": {"cna": own}}
+        assert verdict({"cveawg": page}, runtime_box(name, version)).verdict == expected
+        client = Fake({})
+        client.cache = tmp_path / version
+        new = own | {"id": CVE, "title": "Bad", "text": "x", "severity": "high", "published": "2030-01-02", "workarounds": []}
+        client.keep(fresh.kept(client, dt.date(2030, 1, 2)), json.dumps([new]).encode())
+        result = scan.scan(client, runtime_box(name, version), 7, today=TODAY)
+        assert [h.finding.target for h in result.hits] == (["8.2.37"] if expected == judge.PRESENT else [])
+    other = {"cveMetadata": {}, "containers": {"cna": own_record("Somebody", product, ("0", "9"))}}
+    assert verdict({"cveawg": other}, runtime_box(name, "8.2.30")).verdict != judge.PRESENT
+
+
+def test_node_itself_as_an_npm_package():
+    known = [advisory(name="node", rng=">= 26.0.0, < 26.15.1")]
+    assert verdict({"cve_id": known}, runtime_box("node", "26.10.0")).verdict == judge.PRESENT
+    result = scan.scan(Fake({"advisories?type": known}), runtime_box("node", "26.10.0"), 7, today=TODAY)
+    assert [h.finding.target for h in result.hits] == ["26.15.1"]
+    archives = {"npm": zipped(osv("GHSA-aaaa-bbbb-cccc", "npm", "node", [{"introduced": "26.0.0"}, {"fixed": "26.15.1"}], [CVE]))}
+    result = scan.scan(Fake({}, archives), runtime_box("node", "26.10.0"), 7, today=TODAY)
+    assert [h.finding.target for h in result.hits] == ["26.15.1"]
+
+
+def test_a_runtime_that_only_the_distribution_speaks_of(no_dpkg):  # noqa: F811
+    known = tracker({CVE: {"status": "fixed", "source_fixed_version": "18.0"}}, source="nodejs")
+    report_ = verdict({}, runtime_box("node", "26.10.0", tracker=known))
+    assert report_.verdict == judge.UNKNOWN and "nodejs" in report_.findings[0].why
+    for state, expected in (("not-vulnerable", []), ("vulnerable", ["unknown"])):
+        python = tracker({CVE: {"status": state}}, source="python3.12")
+        report_ = verdict({}, runtime_box("python", "3.13.1", tracker=python))
+        assert [f.state for f in report_.findings] == expected
+    mine = {"nodejs": [machine.Installed("nodejs", "20.1.0-1nodesource1", ["nodejs"])]}
+    m = box(tracker=known, packages=mine)
+    m.add_nodesource()
+    assert verdict({}, m).verdict == judge.UNKNOWN
+
+
+def test_a_runtime_of_the_system_that_the_distribution_has_not_listed_yet(no_dpkg):  # noqa: F811
+    page = {"cveMetadata": {}, "containers": {"cna": own_record("PHP Group", "PHP", ("8.3.0", "8.3.38"))}}
+    m = box(tracker=Tracker("now"), packages={"php8.3": [machine.Installed("php8.3", "8.3.6-0ubuntu0.1", ["php8.3-fpm"])]})
+    assert verdict({"cveawg": page}, m).verdict == judge.UNKNOWN
+
+
+def test_a_record_that_lists_one_package_several_times(tmp_path):
+    folder = install_npm(tmp_path, "demo", "2.1.0")
+    (folder / "package.json").write_text('{"name": "demo", "version": "2.1.0", "repository": "acme/demo"}')
+    record = cve_record()
+    second = json.loads(json.dumps(record["affected"][0]).replace("1.0.0", "2.0.0").replace("1.2.0", "2.2.0"))
+    both = record | {"affected": [*record["affected"], second]}
+    m = box(tmp_path)
+    ((component, _, relation),) = fresh.match(both, fresh.by_name(m.inventory), m.inventory)
+    assert relation == fresh.CONFIRMED
+    assert judge.judge_copy(m.inventory.copies["npm", "demo"][0], component, m).target == "2.2.0"
+
+
+# --- third review: the rest
+
+
+def test_a_disk_below_a_linked_folder(tmp_path, monkeypatch):
+    install_npm(tmp_path / "data/site1", "demo", "1.1.0")
+    (tmp_path / "www").mkdir()
+    (tmp_path / "www/html").symlink_to(tmp_path / "data")
+    find = machine._find
+
+    def one_disk(unit, *rest):  # find -xdev would not enter the other disk
+        paths, denied, complete = find(unit, *rest)
+        return [p for p in paths if "site1/" not in p or "site1" in unit], denied, complete
+
+    monkeypatch.setattr(machine, "_find", one_disk)
+    for kind, copies, skipped in (("ext4", 1, []), ("nfs4", 0, [str(tmp_path / "data/site1")])):
+        monkeypatch.setattr(machine, "_mounts", lambda kind=kind: [("/", "ext4"), (str(tmp_path / "data/site1"), kind)])
+        found = machine.inventory([str(tmp_path / "www")])
+        assert len(found.copies["npm", "demo"]) == copies and found.skipped_mounts == skipped
+
+
+def test_a_web_root_that_is_a_link(tmp_path, monkeypatch):
+    site = tmp_path / "data/www/shop"
+    write(site / "wp-includes/version.php", "<?php $wp_version = '6.5';")
+    (tmp_path / "www").symlink_to(tmp_path / "data/www")
+    monkeypatch.setattr(machine, "WEB_ROOTS", (str(tmp_path / "www"),))
+    inventory = machine.inventory([str(tmp_path / "www")])
+    php = proc(["php-fpm: pool www"], exe="/usr/sbin/php-fpm8.3")
+    assert judge.users_of(inventory.copies["wordpress", "core"][0], [php], inventory.web)[0] is True
+
+
+@pytest.mark.parametrize("name, program, runs", [("node", "node", True), ("node", "nodejs", True), ("node", "node_exporter", False),
+                                                 ("php", "lsphp", True), ("php", "php-fpm8.3", True), ("python", "python3.13", True)])  # fmt: skip
+def test_which_program_is_which_runtime(name, program, runs):
+    copy = Copy("runtime", name, "/usr", "/usr", "1")
+    assert judge.users_of(copy, [proc([program], exe=f"/usr/bin/{program}")])[0] is runs
+
+
+def test_the_lock_file_also_counts_when_the_names_agree(tmp_path):
+    install_npm(tmp_path, "harmless", "1.1.0")
+    entry = {"resolved": "https://registry.npmjs.org/evil/-/evil-1.1.0.tgz"}
+    (tmp_path / "node_modules/.package-lock.json").write_text(json.dumps({"packages": {"node_modules/harmless": entry}}))
+    assert verdict({"cve_id": [advisory(name="evil")]}, box(tmp_path)).verdict == judge.PRESENT
+
+
+def test_a_target_that_is_affected_itself_is_not_named():
+    copy = Copy("npm", "demo", "/a", "/", "4.0.0")
+    assert judge._target(copy, Component("npm", "demo", [[(">=", "4.0.0"), ("<", "4.6.4")], [(">=", "4.6.4")]])) == ""
+
+
+def test_links_are_not_followed_for_ever(tmp_path):
+    links = [f"{tmp_path}/{n}" for n in range(1000)]
+    found = machine.Inventory()
+    machine._linked(links, found, set(), 0.0)
+    assert not found.complete
+
+
+def test_a_scan_names_what_only_the_distribution_lists_for_a_runtime():
+    known = tracker({"CVE-2030-7": {"status": "fixed"}, "CVE-2030-12": {"status": "fixed"}, "CVE-2019-1": {"status": "fixed"},
+                     "CVE-2030-13": {"status": "not-vulnerable"}},
+                    source="python3.12")  # fmt: skip
+    archives = {"Bitnami": zipped(osv("BIT-python-2030-7", "Bitnami", "python", [{"introduced": "0"}, {"fixed": "3"}], ["CVE-2030-7"]))}
+    result = scan.scan(Fake({}, archives), runtime_box("python", "3.12.3", tracker=known), 7, today=TODAY)
+    ((line),) = [g for g in result.lasting if "Python" in g]
+    assert "1 vulnerabilities" in line and line.endswith(": CVE-2030-12")
+    assert not any("Python" in g for g in scan.scan(Fake({}, archives), box(tracker=known), 7, today=TODAY).lasting)
+
+
+@pytest.mark.parametrize("url, expected", [
+    ("pkg:npm/%40acme/demo", ("npm", "@acme/demo")), ("pkg:npm/@acme/demo@1.2.0", ("npm", "@acme/demo")), ("pkg:npm/demo@1", ("npm", "demo")),
+    ("pkg:pypi/My_Demo", ("pypi", "my-demo")), ("pkg:maven/org.acme/demo?type=jar", ("maven", "org.acme:demo")),
+    ("pkg:composer/Acme/Demo", ("composer", "acme/demo")), ("pkg:gem/demo", ("rubygems", "demo")), ("pkg:cargo/demo", ("", "")),
+    ("pkg:github/acme/demo", None), ("pkg:", None), (None, None), (7, None)])  # fmt: skip
+def test_package_addresses(url, expected):
+    assert fresh.address({"packageURL": url}) == expected
+
+
+def test_a_record_with_a_package_address(tmp_path):
+    install_npm(tmp_path, "@acme/demo", "1.1.0")
+    install_npm(tmp_path / "x", "demo", "1.1.0")
+    m = box(tmp_path)
+    record = cve_record()
+    record["affected"][0] |= {"product": "Acme Suite", "packageURL": "pkg:npm/%40acme/demo"}
+    ((component, copies, relation),) = fresh.match(record, fresh.by_name(m.inventory), m.inventory)
+    assert (component.name, len(copies), relation) == ("@acme/demo", 1, fresh.CONFIRMED)
+    record["affected"][0] |= {"product": "demo", "packageURL": "pkg:cargo/demo"}  # a Rust package of that name
+    assert fresh.match(record, fresh.by_name(m.inventory), m.inventory) == []
+
+
+def test_the_own_range_of_a_cve_goes_by_the_package_address():
+    def product(name, end):
+        return {"product": "demo", "packageURL": f"pkg:pypi/{name}", "versions": [{"version": "0", "lessThan": end, "status": "affected"}]}
+
+    record = Record(CVE, raw={"affected": [product("demo", "4.6.7"), product("other", "7.6.6")]})
+    assert nopeday.record._own_ranges(record, Component("pypi", "demo")) == [[("<", "4.6.7")]]
+    assert nopeday.record._own_ranges(record, Component("pypi", "other")) == [[("<", "7.6.6")]]

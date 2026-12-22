@@ -44,7 +44,7 @@ see everything: `sudo "$(command -v nopeday)" scan`.
 | The computer | the running kernel, a missing restart, automatic updates, the end of support |
 
 It searches `/home`, `/root`, `/opt`, `/srv`, `/var/www`, `/usr/local` and `/usr/lib/node_modules`, and folders that are
-linked from there. `--path` names another one.
+linked from there, except below `/usr`. `--path` names another one.
 
 For each affected copy it says whether it is running, whether it listens on the network, whether the vulnerability is
 being exploited, and which command fixes it. Something running and exploited comes first.
@@ -88,8 +88,8 @@ compares them here. What the sources can see:
 | CISA's list | what is being exploited |
 | wordpress.org | which WordPress versions are insecure |
 
-A CVE record names a product, and unrelated products share names. It counts only if the record and the installed package
-name the same source repository. If that cannot be compared, the result is listed as undecided.
+A CVE record names a product, and unrelated products share names. It counts only if the record names the package in
+its registry, or the same source repository as the installed package. If that cannot be compared, the result is listed as undecided.
 
 ## Used with an AI
 
@@ -110,10 +110,10 @@ Measured on 2026-12-23, on one Ubuntu 24.04 machine (WSL) with about 2,100 disti
 
 | Test | Result |
 |---|---|
-| Whole scan against a key built from the OSV archives with separate code | all 2,734 pairs of CVE and npm or Python package found. about 290 more came from new CVE records that OSV did not have |
+| Whole scan against a key built from the OSV archives with separate code | all 2,734 pairs of CVE and npm or Python package found. 357 more: 341 came from new CVE records that OSV did not have, the others from entries and programs that are newer than the key |
 | 60 npm and Python CVEs not used in development | 59 exact, 0 wrongly called safe, 1 false alarm; after fixing it, 60 of 60 new ones exact |
 | 24 random Ubuntu CVEs against `pro fix --dry-run` | agrees on all 22 that `pro fix` answered |
-| 10 container images against Grype, vulnerabilities with a fix | everything Grype found, except 5 in Python itself whose entries our source had withdrawn. 28 more: 19 published in the last two weeks that Grype did not have yet, 4 that only Ubuntu Pro has fixed, and 5 in Python itself, of which at least 1 is a false alarm |
+| 10 container images against Grype, vulnerabilities with a fix | everything Grype found, except 5 in Python itself whose entries our source had withdrawn. 70 more: 61 published in the last two weeks that Grype did not have yet (30 of them the same 15 of PHP in two images), 4 that only Ubuntu Pro has fixed, and 5 in Python itself, of which at least 1 is a false alarm |
 | 11 Node.js and Python programs, started in different ways or not at all: running? open to the network? | all right as root; as an ordinary user 2 right and 9 "cannot tell", because the programs belonged to others. Before this test 3 kinds of start were missed |
 | A real WordPress 6.4.1 site with 5 old and 2 new plugins, 2 themes and a Composer project | nothing wrong after a fix: old plugins from before 2022 were first passed over in silence, now nopeday says that the public list does not reach back that far |
 | Order of 8,914 pairs of Debian versions against `dpkg` | the same |
@@ -133,11 +133,12 @@ Not measured: the quality of AI advice, Java and Ruby programs that are running,
   they were last tested with a WordPress from before then; a plugin that says nothing about it is not named.
 - Alpine publishes only vulnerabilities it has fixed.
 - The lists for Python, Node.js and PHP themselves are kept by Bitnami. For Python, 75 of 81 entries we could compare
-  agreed with the original CVE records.
+  agreed with the original CVE records. What is not in them yet is taken from the CVE records of the three projects. On Ubuntu and
+  Debian, a scan names what the distribution lists and Bitnami does not.
 - Not searched: virtual machines, LXC guests, snaps, the Windows side of WSL, code bundled into other files, routers and
   other devices.
 - A new CVE record that no database has yet is found if it was published in the two weeks before your first scan or since
-  then, up to 90 days back.
+  then, if you scan at least every three months.
 - The end of support of Ubuntu and Debian is known only if the package `distro-info-data` is installed.
 - A program that only listens on UDP counts as open to the network if its port is below the range for outgoing questions.
 - "Running" means that a program of the same project runs, not that the vulnerable function is reached.

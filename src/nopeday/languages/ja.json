@@ -179,5 +179,7 @@
  "(run it as the user {name}, who owns the folder)": "(フォルダーの所有者であるユーザー {name} として実行してください)",
  "the folder has this name, but the package in it calls itself {name}": "フォルダーはこの名前ですが、中のパッケージは {name} と名乗っています",
  "the name and the version fit, but nothing confirms that it is the same project": "名前とバージョンは一致しますが、同じプロジェクトだと確認できるものがありません",
- "update it by hand: the name of its folder has characters that cannot be shown": "手動で更新してください。フォルダー名に表示できない文字があります"
+ "update it by hand: the name of its folder has characters that cannot be shown": "手動で更新してください。フォルダー名に表示できない文字があります",
+ "the distribution lists this for its package {source}; nobody says which other builds are affected": "ディストリビューションはこの脆弱性を自身のパッケージ {source} のものとしています。ほかのビルドが該当するかはどこにも書かれていません",
+ "{distribution} lists {count} vulnerabilities for {name} that the list used for other builds does not have; ask about each with nopeday check: {names}": "{distribution} は {name} の脆弱性をさらに {count} 件挙げていますが、ほかのビルド用の一覧にはありません。nopeday check で 1 件ずつ確認してください: {names}"
 }

@@ -20,8 +20,8 @@ from typing import Any, TypeVar
 from . import archive, fresh, judge, machine, trackers
 from .lang import t
 from .net import Client, SourceError
-from .record import Collector, Record
-from .ubuntu import Status
+from .record import Collector, Record, runtime
+from .ubuntu import Status, Tracker
 
 T = TypeVar("T")
 KEV = "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json"
@@ -96,6 +96,8 @@ def _record(entries: list[dict[str, Any]], reader: Collector) -> tuple[Record, l
     record = Record(entries[0]["id"], cve=ids[0] if ids[0].startswith("CVE-") else None)
     for e in entries:
         reader._osv(record, e)
+    reader._runtimes(record)
+    for e in entries:
         record.title = record.title or " ".join(str(e["summary"]).split())
         record.severity = record.severity or str(e["severity"])
         record.published = min(filter(None, (record.published, str(e["published"]))), default="")
@@ -130,6 +132,8 @@ def _known(client: Client, machines: list[judge.Machine], kev: dict[str, dict], 
     for m in machines:
         for ecosystem, name in m.inventory.copies:
             names.setdefault(ecosystem, set()).add(name)
+            if (ecosystem, name) == ("runtime", "node"):
+                names.setdefault("npm", set()).add(name)  # GitHub lists Node.js itself under this name
     reader = Collector(client)
     read: dict[str, bool] = {}
 
@@ -221,6 +225,7 @@ def _new_advisories(
         if scan.listed & set(ids):
             continue
         reader._github(record, advisory, "GitHub advisory")
+        reader._runtimes(record)
         record.published = str(advisory.get("published_at") or "")[:10]
         scan.listed.update(ids)
         _judge_record(record, ids, machines, kev, scan)
@@ -454,6 +459,29 @@ def _old_runtimes(machines: list[judge.Machine], today: dt.date, scan: Scan) -> 
                                         name=name, version=copy.version, place=m.image or copy.root))  # fmt: skip
 
 
+_TITLE = {"python": "Python", "node": "Node.js", "php": "PHP"}
+
+
+def _unlisted(machines: list[judge.Machine], tracker: Tracker, today: dt.date, scan: Scan) -> None:
+    """Bitnami's lists for Python, Node.js and PHP have holes. The distribution's list shows some of them."""
+    for name, pattern in judge.RUNTIME_SOURCES.items():
+        copies = [c for m in machines for c in m.inventory.copies.get(("runtime", name), [])]
+        if not any(c.owner is None or not judge.of_distribution(c.owner, tracker) for c in copies):
+            continue
+        seen = {
+            i for i, r in scan.records.items() if any(isinstance(p, dict) and runtime(p) == name for p in r["affected"])
+        }
+        known = {cve for source, entry in tracker.packages.items() if re.fullmatch(pattern, source)
+                 for cve in entry["cves"] if (s := tracker.status(source, cve)) and s.state != "not-vulnerable"}  # fmt: skip
+        recent = {cve for cve in known - scan.listed - seen if int(cve.split("-")[1]) >= today.year - 1}
+        if recent:
+            newest = sorted(recent, key=lambda i: [int(n) for n in i.split("-")[1:]], reverse=True)
+            scan.lasting.append(t("{distribution} lists {count} vulnerabilities for {name} that the list used for other "
+                                  "builds does not have; ask about each with nopeday check: {names}",
+                                  distribution=tracker.distribution, count=len(recent), name=_TITLE[name],
+                                  names=", ".join(newest[:6]) + (", ..." if newest[6:] else "")))  # fmt: skip
+
+
 def _upkeep(m: judge.Machine, today: dt.date, scan: Scan) -> None:
     """The three settings that matter more than any single CVE, and programs from other archives."""
     end = machine.end_of_support(m.system)
@@ -532,6 +560,8 @@ def scan(
     _stage(out, _wsl_kernel, client, m, out)
     _stage(out, _upkeep, m, today, out)
     _stage(out, _old_runtimes, machines, today, out)
+    if m.tracker:
+        _stage(out, _unlisted, machines, m.tracker, today, out)
     out.lasting += judge.inventory_gaps(m.inventory)
     out.hits.sort(key=Hit.order)
     return out
