@@ -16,9 +16,10 @@ security team, so every sentence it prints must be understandable without one.
 1. Read only. No feature may change the system, run a fix, or send an exploit or a probe, not even to localhost.
 2. Every request goes through `net.Client` to a listed host. Never put a package name, version or path into one.
 3. What could not be checked is `UNKNOWN` or a gap, never `FIXED` or `ABSENT`. A new source or ecosystem needs a test
-   for that.
-4. Text from public sources, file names and image names are untrusted: print them with `report.say`, never execute them,
-   and quote them when they go into a command that is shown.
+   for that. A reader that fails raises or adds to `Inventory.unread`; it never returns an empty list instead.
+4. Text from public sources, file names and image names are untrusted: print them with `report.say` (one line) or
+   `say_text` with a mark, never execute them, and quote them when they go into a command that is shown. A command stands
+   alone on its line (`say_fix`); notes follow after a line break.
 5. AI output is never executed and always labelled by `advise.review`.
 6. Every sentence for people goes through `lang.t` (or `N` when it is only stored) and into all catalogs. A test checks
    that they are complete and that fields and commands are unchanged. `--json` stays English.

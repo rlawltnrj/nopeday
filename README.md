@@ -41,7 +41,10 @@ $ nopeday check CVE-2026-140097    # one vulnerability in detail, with published
 
 The first scan downloads up to 350 MB of public lists. Later ones take well under a minute.
 
-nopeday only reads. It never changes, attacks or tests anything, and it needs no root. It shows commands; you run them.
+nopeday only reads. It never changes, attacks or tests anything. It shows commands; you run them.
+
+It works without root and then says which folders and programs of other users it could not look into. On a server, let it
+see everything: `sudo "$(command -v nopeday)" scan`.
 
 ## What it looks at
 
@@ -53,6 +56,9 @@ nopeday only reads. It never changes, attacks or tests anything, and it needs no
 | Python, Node.js and PHP themselves | also when installed with nvm, uv or conda, and whether their series still gets fixes |
 | Containers | images of running Docker or Podman containers; `--images` reads all of them |
 | The computer | the running kernel, a missing restart, automatic updates, the end of support |
+
+It searches `/home`, `/root`, `/opt`, `/srv`, `/var/www`, `/usr/local` and `/usr/lib/node_modules`, and folders that are
+linked from there. `--path` names another one.
 
 For each affected copy it says whether it is running, whether it listens on the network, whether the vulnerability is
 being exploited, and which command fixes it. Something running and exploited comes first.
@@ -80,7 +86,9 @@ What is installed here never leaves this computer. nopeday downloads public list
 compares them here. What the sources can see:
 
 - which lists are downloaded, for example the one for npm or for Ubuntu 24.04;
-- with `nopeday check`, the ID you asked about.
+- with `nopeday check`, the ID you asked about;
+- your GitHub account, if you set `GITHUB_TOKEN` yourself. Without it GitHub answers only 60 requests an hour, which is
+  enough for a few scans. The token goes to `api.github.com` and nowhere else, and it needs no permissions.
 
 `--show-queries` prints every request. There is no account, no server of ours and no telemetry.
 
@@ -100,9 +108,9 @@ name the same source repository. If that cannot be compared, the result is liste
 ## Used with an AI
 
 `skills/nopeday` is a skill for Claude Code. The program judges; the AI reads and explains. When no workaround is
-published, the AI may propose one, and `nopeday advise` checks the proposal: a quote must be word for word in a public
-source, and a measure needs its side effects, a way back and a way to confirm it. Everything else is labelled
-"AI SUGGESTION", and nothing is executed.
+published, the AI may propose one, and `nopeday advise` checks the proposal: a measure needs its side effects, a way back
+and a way to confirm it, and a quote must be word for word in a public source. What the AI wrote is always labelled
+"AI SUGGESTION", also when it brings a quote, and nothing is executed.
 
 ## How well does it work?
 
@@ -113,7 +121,7 @@ Measured on 2026-12-23, on one Ubuntu 24.04 machine (WSL) with about 2,100 disti
 | Whole scan against a key built from the OSV archives with separate code | all 2,734 pairs of CVE and npm or Python package found. 279 more came from new CVE records that OSV did not have |
 | 60 npm and Python CVEs not used in development | 59 exact, 0 wrongly called safe, 1 false alarm; after fixing it, 60 of 60 new ones exact |
 | 24 random Ubuntu CVEs against `pro fix --dry-run` | agrees on all 22 that `pro fix` answered |
-| 10 container images against Grype, vulnerabilities with a fix | everything Grype found, except 5 in Python itself whose entries our source had withdrawn. 24 more: 19 published in the last two weeks that Grype did not have yet, and 5 in Python itself, of which at least 1 is a false alarm |
+| 10 container images against Grype, vulnerabilities with a fix | everything Grype found, except 5 in Python itself whose entries our source had withdrawn. 28 more: 19 published in the last two weeks that Grype did not have yet, 4 that only Ubuntu Pro has fixed, and 5 in Python itself, of which at least 1 is a false alarm |
 | 11 Node.js and Python programs, started in different ways or not at all: running? open to the network? | all right as root; as an ordinary user 2 right and 9 "cannot tell", because the programs belonged to others. Before this test 3 kinds of start were missed |
 | A real WordPress 6.4.1 site with 5 old and 2 new plugins, 2 themes and a Composer project | nothing wrong after a fix: old plugins from before 2022 were first passed over in silence, now nopeday says that the public list does not reach back that far |
 | Order of 8,914 pairs of Debian versions against `dpkg` | the same |
@@ -133,7 +141,12 @@ Not measured: the quality of AI advice, Java and Ruby programs that are running,
 - Alpine publishes only vulnerabilities it has fixed.
 - The lists for Python, Node.js and PHP themselves are kept by Bitnami. For Python, 75 of 81 entries we could compare
   agreed with the original CVE records.
-- Not searched: virtual machines, the Windows side of WSL, code bundled into other files, routers and other devices.
+- Not searched: virtual machines, LXC guests, snaps, the Windows side of WSL, code bundled into other files, routers and
+  other devices.
+- A new CVE record that no database has yet is found if it was published in the two weeks before the first scan or since
+  then, for 90 days.
+- The end of support of Ubuntu and Debian is known only if the package `distro-info-data` is installed.
+- A program that only listens on UDP counts as open to the network if its port is below the range for outgoing questions.
 - "Running" means that a program of the same project runs, not that the vulnerable function is reached.
 - Programs of other users can only be seen fully with `sudo`. Without it nopeday says that it cannot tell.
 - "Nothing found" never means "secure". It means that nothing known was found in the places searched.

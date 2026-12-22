@@ -21,7 +21,10 @@ $ nopeday check CVE-2026-140097    # una vulnerabilidad en detalle, con las medi
 ```
 
 El primer análisis descarga hasta 350 MB de listas públicas; los siguientes tardan menos de un minuto. nopeday solo lee:
-no cambia, ataca ni prueba nada, y no necesita root. Muestra las órdenes; usted las ejecuta.
+no cambia, ataca ni prueba nada. Muestra las órdenes; usted las ejecuta.
+
+Funciona sin root y entonces indica qué carpetas y programas de otros usuarios no pudo examinar. En un servidor, para
+verlo todo: `sudo "$(command -v nopeday)" scan`.
 
 ## Qué revisa
 
@@ -41,8 +44,8 @@ La salida sigue el idioma del equipo (en WSL, el de Windows). Con `--lang es` o 
 ## Privacidad
 
 Lo que hay instalado nunca sale de este equipo. nopeday descarga listas públicas, iguales para todos, y compara aquí. Las
-fuentes solo ven qué listas se descargan y el identificador que usted consulta con `nopeday check`. `--show-queries`
-muestra cada petición.
+fuentes solo ven qué listas se descargan y el identificador que usted consulta con `nopeday check`; si usted define `GITHUB_TOKEN`,
+GitHub ve también esa cuenta. `--show-queries` muestra cada petición.
 
 ## Precisión y límites
 
