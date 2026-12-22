@@ -107,7 +107,6 @@
  "update the program that ships this file, or the dependency in its build": "atualize o programa que traz este arquivo, ou a dependência na compilação dele",
  "version is in the affected range": "a versão está na faixa afetada",
  "taken from the CVE record, because the package databases do not list it yet": "com base no registro CVE, porque os bancos de dados de pacotes ainda não a listam",
- "the CVE record gives this name and version, but nothing confirms that it is the same project": "o nome e a versão combinam com o registro CVE, mas nada confirma que é o mesmo projeto",
  "{distribution} says this release is not affected": "{distribution} diz que esta versão não é afetada",
  "no fix from {distribution} yet": "ainda sem correção de {distribution}",
  "the fixed version could not be compared ({version})": "não foi possível comparar a versão corrigida ({version})",
@@ -176,5 +175,9 @@
  "undo": "como desfazer",
  "{count} files could not be read: {names}": "não foi possível ler {count} arquivos: {names}",
  "{count} folders could not be opened: {names}; with administrator rights (sudo) nopeday can look there": "{count} pastas não puderam ser abertas: {names}; com direitos de administrador (sudo) o nopeday pode olhar lá",
- "no fix yet; look for a stopgap with: {command}": "ainda não há correção; procure uma medida temporária com: {command}"
+ "no fix yet; look for a stopgap with: {command}": "ainda não há correção; procure uma medida temporária com: {command}",
+ "(run it as the user {name}, who owns the folder)": "(execute como o usuário {name}, dono da pasta)",
+ "the folder has this name, but the package in it calls itself {name}": "a pasta tem este nome, mas o pacote dentro dela se chama {name}",
+ "the name and the version fit, but nothing confirms that it is the same project": "o nome e a versão coincidem, mas nada confirma que seja o mesmo projeto",
+ "update it by hand: the name of its folder has characters that cannot be shown": "atualize à mão: o nome da pasta tem caracteres que não podem ser mostrados"
 }

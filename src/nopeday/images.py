@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import dataclasses
 import fnmatch
+import glob
 import json
 import os
 import posixpath
@@ -29,14 +30,14 @@ from .net import Client
 from .packages import Copy
 from .trackers import SUPPORTED
 
-FORMAT = 5
+FORMAT = 6
 MAX_FILE = 200_000_000
 MAX_TOTAL = 3_000_000_000
 LONGEST = 600
 SYSTEM = {"etc/os-release", "usr/lib/os-release", "var/lib/dpkg/status", "lib/apk/db/installed",
           "usr/lib/apk/db/installed"}  # fmt: skip
 WANTED = re.compile("|".join(fnmatch.translate(p) for p in (
-    "var/lib/dpkg/status.d/*", "*node_modules/*/package.json", "*.dist-info/METADATA", "*.egg-info/PKG-INFO",
+    "var/lib/dpkg/status.d/*", "var/lib/dpkg/info/*.list", "*node_modules/*/package.json", "*.dist-info/METADATA", "*.egg-info/PKG-INFO",
     "*.egg-info", "*/composer/installed.json", "*/specifications/*.gemspec", "*.jar", "*.war",
     *packages.HEADERS, "*wp-includes/version.php", "*wp-content/plugins/*.php", "*wp-content/plugins/*/readme.txt",
     "*wp-content/themes/*/readme.txt", "*wp-content/themes/*/style.css",
@@ -105,7 +106,7 @@ def listed(tool: str, every: bool) -> list[Image]:
 class _Layer:
     files: dict[str, Path] = field(default_factory=dict)
     wanting: dict[str, str] = field(default_factory=dict)  # hard links whose content was not kept: path -> target
-    large: list[str] = field(default_factory=list)
+    large: list[str] = field(default_factory=list)  # files too big to keep
     gone: set[str] = field(default_factory=set)
     emptied: set[str] = field(default_factory=set)
 
@@ -120,6 +121,8 @@ def _read_layer(stream: IO[bytes], store: Path, budget: list[int], extra: set[st
                 layer.emptied.add(folder)
             elif base.startswith(".wh."):
                 layer.gone.add(posixpath.join(folder, base[4:]))
+            elif member.issym():
+                layer.gone.add(path)  # it takes the place of a file or folder of an earlier layer
             elif path in SYSTEM or path in extra or WANTED.fullmatch(path):
                 if member.islnk():
                     target_path = posixpath.normpath("/" + member.linkname).lstrip("/")
@@ -176,17 +179,20 @@ def _unpack(stream: IO[bytes], store: Path, extra: set[str]) -> _Files:
                     continue  # a description, not a layer
     if not order or any(name not in layers for name in order):
         raise ImageError("its layers could not be read")
-    files: dict[str, Path] = {}
+    # Every path has one state: a stored file, the target of a link that was not stored, or None for "too large".
+    final: dict[str, Path | str | None] = {}
     for layer in (layers[name] for name in order):
-        for path in list(files):
+        for path in list(final):
             parents = {path, *_parents(path)}
-            if parents & layer.gone or parents & layer.emptied:
-                del files[path]
-        files |= layer.files
-    used = [layers[name] for name in order]
-    wanting = {k: v for layer in used for k, v in layer.wanting.items() if k not in files}
-    return _Files({k: v for k, v in files.items() if k not in extra or k in SYSTEM or WANTED.fullmatch(k)},
-                  wanting, [p for layer in used for p in layer.large])  # fmt: skip
+            if parents & layer.gone or set(_parents(path)) & layer.emptied:
+                del final[path]
+        final |= {**layer.files, **layer.wanting, **dict.fromkeys(layer.large)}
+    return _Files(
+        {k: v for k, v in final.items()
+         if isinstance(v, Path) and (k not in extra or k in SYSTEM or WANTED.fullmatch(k))},
+        {k: v for k, v in final.items() if isinstance(v, str)},
+        [k for k, v in final.items() if v is None],
+    )  # fmt: skip
 
 
 def _parents(path: str) -> list[str]:
@@ -220,28 +226,49 @@ def _text(files: dict[str, Path], *names: str) -> str:
     return next((files[n].read_text("utf-8", "replace") for n in names if n in files), "")
 
 
-# Libraries that Debian and Ubuntu package themselves. pip, npm and others write elsewhere.
-_DEBIAN = ("/usr/lib/python3/dist-packages/", "/usr/lib/nodejs/", "/usr/share/nodejs/", "/usr/share/java/",
-           "/usr/share/maven-repo/", "/usr/share/php/", "/usr/share/rubygems-integration/")  # fmt: skip
+def _owners(files: dict[str, Path], installed: dict[str, list[Installed]]) -> dict[str, tuple[str, str]]:
+    """Which package of the system each file came with, as dpkg recorded it. "/usr" is left out: older lists do."""
+    packages = {b: (e.source, e.version) for entries in installed.values() for e in entries for b in e.binaries}
+    out: dict[str, tuple[str, str]] = {}
+    for name, stored in files.items():
+        m = re.fullmatch(r"var/lib/dpkg/(?:info/([^/:]+)(?::[\w-]+)?\.list|status\.d/([^/]+)\.md5sums)", name)
+        if m and (owner := packages.get(m[1] or m[2])):
+            for line in stored.read_text("utf-8", "surrogateescape").splitlines():
+                path = line if m[1] else "/" + line.partition("  ")[2]
+                out[path.removeprefix("/usr")] = owner
+    return out
 
 
-def _of_the_system(copy: list[Any], system: tuple[str, str] | None, apk: str) -> bool:
-    """
-    Files of system packages are judged by the distribution's own data: it repairs them without changing the version
-    that the project's advisory speaks of.
-    """
+_PROOF = {"npm": ("package.json",), "pypi": ("METADATA", "PKG-INFO"), "composer": ("../../composer/installed.json",),
+          "wordpress": ("wp-includes/version.php",)}  # fmt: skip
+_HEADER = {"python": "python{series}*/patchlevel.h", "node": "node/node_version.h", "php": "php/*/main/php_version.h"}
+
+
+def _owner(copy: Copy, tree: str, owners: dict[str, tuple[str, str]]) -> tuple[str, str] | None:
+    """By a file and not by the folder: another program can put its files into a folder of the system."""
+    if copy.ecosystem == "runtime":
+        header = _HEADER[copy.name].format(series=judge.series(copy.name, copy.version or ""))
+        proof = glob.glob(os.path.join(glob.escape(copy.root), "include", header))
+    else:
+        proof = [copy.path.split("!/")[0], *(os.path.join(copy.path, p) for p in _PROOF.get(copy.ecosystem, ()))]
+    names = [os.path.normpath(p).removeprefix(tree).removeprefix("/usr") for p in proof]
+    return next((owners[n] for n in names if n in owners and os.path.isfile(f"{tree}/usr{n}")
+                 or n in owners and os.path.isfile(tree + n)), None)  # fmt: skip
+
+
+def _left_out(copy: list[Any], system: tuple[str, str] | None, apk: str) -> bool:
+    """What belongs to the distribution where nothing can be said about it, or where its own list is complete."""
     ecosystem, _, path, root = copy[:4]
-    if ecosystem == "runtime":
-        return root == "/usr"
-    if system is None or system[0] not in SUPPORTED:
-        return False
-    if system[0] == "alpine":
-        return ecosystem == "pypi" and f"\nF:{path.lstrip('/')}\n" in apk
-    return path.startswith(_DEBIAN)
+    if system is None or system[0] not in SUPPORTED or system[0] == "alpine":
+        if ecosystem == "runtime":
+            return root == "/usr"
+        return bool(apk) and ecosystem == "pypi" and f"\nF:{path.lstrip('/')}\n" in apk
+    return False
 
 
 def _contents(files: dict[str, Path], work: Path) -> dict[str, Any]:
     tree = work / "tree"
+    lost = []
     for path, stored in files.items():
         if path in SYSTEM or path.startswith("var/lib/dpkg/"):
             continue
@@ -250,16 +277,10 @@ def _contents(files: dict[str, Path], work: Path) -> dict[str, Any]:
             target.parent.mkdir(parents=True, exist_ok=True)
             os.link(stored, target)  # not moved: hard links in the image share one stored file
         except OSError:
-            continue  # a file where another layer has a folder
+            lost.append("/" + path)
     tree.mkdir(exist_ok=True)
     found = machine.inventory([str(tree)], LONGEST)
     prefix = str(tree.resolve())
-    copies = []
-    for group in found.copies.values():
-        for copy in group:
-            repos = sorted(fresh.repositories(copy))
-            path, root = copy.path.removeprefix(prefix) or "/", copy.root.removeprefix(prefix) or "/"
-            copies.append([copy.ecosystem, copy.name, path, root, copy.version, repos, copy.tested])
     release = next((files[n] for n in ("etc/os-release", "usr/lib/os-release") if n in files), None)
     apk = _text(files, "lib/apk/db/installed", "usr/lib/apk/db/installed")
     status = "\n\n".join([_text(files, "var/lib/dpkg/status"),
@@ -267,13 +288,21 @@ def _contents(files: dict[str, Path], work: Path) -> dict[str, Any]:
                             if n.startswith("var/lib/dpkg/status.d/") and not n.endswith(".md5sums"))])  # fmt: skip
     installed = machine.apk_installed(apk) if apk else dpkg_status(status)
     system = machine.system(str(release)) if release else None
+    owners = {} if apk else _owners(files, installed)
+    copies = []
+    for group in found.copies.values():
+        for copy in group:
+            repos = sorted(fresh.repositories(copy))
+            path, root = copy.path.removeprefix(prefix) or "/", copy.root.removeprefix(prefix) or "/"
+            copies.append([copy.ecosystem, copy.name, path, root, copy.version, repos, copy.tested,
+                           copy.calls_itself, _owner(copy, prefix, owners)])  # fmt: skip
     return {
         "format": FORMAT,
         "system": system,
         "packages": {k: [dataclasses.asdict(e) for e in v] for k, v in installed.items()},
-        "copies": [c for c in copies if not (installed and _of_the_system(c, system, apk))],
+        "copies": [c for c in copies if not (installed and _left_out(c, system, apk))],
         "complete": found.complete,
-        "unread": [p.removeprefix(prefix) for p in found.unread],
+        "unread": [p.removeprefix(prefix) for p in found.unread] + lost,
     }
 
 
@@ -324,8 +353,9 @@ def _load(client: Client, tool: str, image: Image) -> dict[str, Any]:
 
 def as_machine(image: Image, data: dict[str, Any]) -> judge.Machine:
     inventory = Inventory(roots=[image.name], complete=bool(data["complete"]), unread=list(data["unread"]))
-    for ecosystem, name, path, root, version, repos, tested in data["copies"]:
-        inventory.add(Copy(ecosystem, name, path, root, version, set(repos), tested))
+    for ecosystem, name, path, root, version, repos, tested, calls_itself, owner in data["copies"]:
+        inventory.add(Copy(ecosystem, name, path, root, version, set(repos), calls_itself,
+                           tuple(owner) if owner else None, tested))  # fmt: skip
     own = {k: [Installed(**e) for e in v] for k, v in data["packages"].items()}
     system = tuple(data["system"]) if data["system"] else None
     m = judge.Machine(
@@ -346,7 +376,9 @@ def read(client: Client, every: bool) -> tuple[list[judge.Machine], list[str]]:
     for tool in programs():
         try:
             for image in listed(tool, every):
-                jobs.setdefault(image.ident, (tool, image))
+                known = jobs.setdefault(image.ident, (tool, image))[1]
+                known.in_use |= image.in_use  # Docker may only store what Podman runs
+                known.exposed |= image.exposed
         except (ImageError, ValueError, TypeError, AttributeError) as exc:
             gaps.append(t("containers could not be listed: {error}", error=f"{tool}: {exc}"))
 

@@ -6,11 +6,20 @@ import json
 import os
 import re
 import subprocess
+import unicodedata
 from importlib import resources
 
 LANGUAGES = {"en": "English", "ko": "한국어", "ja": "日本語", "zh": "简体中文", "es": "Español", "fr": "Français",
              "de": "Deutsch", "pt": "Português"}  # fmt: skip
 _catalog: dict[str, str] = {}
+
+
+_HIDDEN = "\u202a\u202b\u202d\u202e\u2066\u2067\u2068"  # they change the order in which text is shown
+
+
+def visible(char: str) -> bool:
+    """Not a control character. Folder names may well have the wide space of Japanese or a no-break space."""
+    return (char.isprintable() or unicodedata.category(char) == "Zs") and char not in _HIDDEN
 
 
 def N(text: str) -> str:  # noqa: N802

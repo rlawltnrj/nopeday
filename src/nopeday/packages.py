@@ -34,6 +34,8 @@ class Copy:
     version: str | None = None
     # Its source repositories when they were read earlier; for a jar known by its file name, where its classes are.
     repos: set[str] | None = None
+    calls_itself: str = ""  # an npm package whose own name differs from its folder's, when no lock file explains it
+    owner: tuple[str, str] | None = None  # source package and version of the system package it is a file of (images)
     tested: str = ""  # the newest WordPress a plugin or theme says it was tested with, which tells its age
 
 

@@ -185,6 +185,19 @@ def satisfies(ecosystem: str, version: str, constraints: list[Constraint]) -> bo
     return all(test[op](compare(version, bound)) for op, bound in constraints)
 
 
+def is_empty(constraints: list[Constraint]) -> bool:
+    """A range that nothing can be in, such as >= 5.4, < 5.4. Its author meant something else."""
+
+    def numbers(*ops: str) -> list[tuple[int, ...]]:
+        found = [v for op, v in constraints if op in ops and re.fullmatch(r"\d+(\.\d+)*", v)]
+        return [tuple(int(n) for n in re.sub(r"(\.0+)+$", "", v).split(".")) for v in found]
+
+    start, end = numbers(">=", ">"), numbers("<", "<=")
+    if not start or not end:
+        return False
+    return max(start) > min(end) or max(start) == min(end) and any(op in "<>" for op, _ in constraints)
+
+
 def lowest(ecosystem: str, versions: list[str]) -> str | None:
     return min(versions, key=cmp_to_key(COMPARE[ecosystem]), default=None)
 

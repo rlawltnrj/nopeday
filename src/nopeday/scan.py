@@ -41,6 +41,7 @@ class Hit:
     finding: judge.Finding
     stopgaps: list[str] = field(default_factory=list)
     malicious: bool = False
+    owner: tuple[str, str] | None = None  # see Copy.owner
 
     @property
     def key(self) -> str:
@@ -57,7 +58,7 @@ class Hit:
         serious = RANK.get(self.severity, 2) <= 1
         if self.finding.verdict == judge.ACT and (self.exploited or serious and self.finding.network):
             return "urgent"
-        if self.finding.fix:
+        if self.finding.fix or self.finding.target:
             return "fixable"
         return "watch" if self.exploited or serious and self.finding.verdict == judge.ACT else "minor"
 
@@ -117,7 +118,10 @@ def _judge_record(
                 shown = [i for i in ids if i.startswith("CVE-") or i == ids[0]]
                 scan.hits.append(Hit(shown, record.title, record.severity, record.published, _added(kev, ids), f,
                                      [s.text for s in record.stopgaps],
-                                     record.malicious and f.state == "vulnerable"))  # fmt: skip
+                                     record.malicious and f.state == "vulnerable", copy.owner))  # fmt: skip
+            for f in judge.namesakes(component, record, m):
+                shown = [i for i in ids if i.startswith("CVE-") or i == ids[0]]
+                scan.hits.append(Hit(shown, record.title, record.severity, record.published, _added(kev, ids), f))
 
 
 def _known(client: Client, machines: list[judge.Machine], kev: dict[str, dict], scan: Scan) -> dict[str, bool]:
@@ -229,8 +233,11 @@ def _new_records(
     first = today - dt.timedelta(days=FRESH_DAYS)
     days = [first + dt.timedelta(days=n) for n in range((today - first).days)]
     # What an earlier scan found must not disappear while its record is still the only source.
+    # And days since the last scan must not be left out, however long ago that was.
     older = [first - dt.timedelta(days=n) for n in range(1, fresh.KEEP // 86400 - (today - first).days)]
-    days += [d for d in older if fresh.kept(client, d).exists()]
+    while older and not fresh.kept(client, older[-1]).exists():
+        older.pop()
+    days += older
 
     def load(date: dt.date | None) -> list[dict]:
         try:
@@ -242,6 +249,8 @@ def _new_records(
             return []
         if found is None and date and date < today - dt.timedelta(days=1):
             scan.gaps.append(t("there is no file with the new CVE records of {date}", date=date))
+            if date < first:
+                client.keep(fresh.kept(client, date), b"[]")  # there will be none; once is enough to say so
         return found or []
 
     with ThreadPoolExecutor(4) as pool:
@@ -261,7 +270,7 @@ def _new_records(
                     if f and f.state in ("vulnerable", "unknown"):
                         title = record["title"] or record["text"][:140]
                         scan.hits.append(Hit([cve], title, record["severity"], record["published"], _added(kev, [cve]),
-                                             f, record["workarounds"]))  # fmt: skip
+                                             f, record["workarounds"], owner=copy.owner))  # fmt: skip
     scan.examined[t("new CVE records since {date}", date=min([*days, first]))] = len(scan.records)
 
 
@@ -294,7 +303,8 @@ def _wordpress_core(client: Client, machines: list[judge.Machine], scan: Scan) -
         if known.get(copy.version or "") != "insecure":
             continue
         f = judge.vulnerable(copy, latest, m, t("wordpress.org lists this version as insecure"))
-        scan.hits.append(Hit(["WordPress"], t("known security holes in this WordPress version"), "high", "", None, f))
+        scan.hits.append(Hit(["WordPress"], t("known security holes in this WordPress version"), "high", "", None, f,
+                             owner=copy.owner))  # fmt: skip
 
 
 # --- packages of the system --------------------------------------------------------------------------
@@ -322,7 +332,7 @@ def _system(m: judge.Machine, since: dt.date, kev: dict[str, dict], scan: Scan) 
     for source, entries in sorted(m.packages.items()):
         cves = (tracker.packages.get(source) or {}).get("cves") or {}
         for entry in entries:
-            if machine.is_kernel_side_package(entry):
+            if machine.is_kernel_side_package(entry) or m.nodesource(entry):
                 continue
             kernel = machine.is_kernel(entry)
             if kernel and entry is not running_kernel:
@@ -339,7 +349,7 @@ def _system(m: judge.Machine, since: dt.date, kev: dict[str, dict], scan: Scan) 
                     continue
                 count += 1
                 if status.state == "fixed":
-                    if _older(m, entry.version, status.version, scan):
+                    if _older(m, entry.version, status.version, scan, source):
                         waiting.append((cve, status))
                 elif recent(cve):
                     new.append((cve, status))
@@ -358,12 +368,14 @@ def _system(m: judge.Machine, since: dt.date, kev: dict[str, dict], scan: Scan) 
     return count
 
 
-def _older(m: judge.Machine, version: str, fixed: str, scan: Scan | None = None) -> bool:
+def _older(m: judge.Machine, version: str, fixed: str, scan: Scan | None = None, source: str = "") -> bool:
     try:
         return judge.satisfies(m.scheme, version, [("<", fixed)])
     except judge.BadVersion:
         if scan:
-            gap = f"{version}: " + t("the fixed version could not be compared ({version})", version=fixed)
+            gap = f"{m.image and m.image + ': '}{source} {version}: " + t(
+                "the fixed version could not be compared ({version})", version=fixed
+            )
             if gap not in scan.gaps:
                 scan.gaps.append(gap)
         return False
@@ -457,6 +469,8 @@ def _upkeep(m: judge.Machine, today: dt.date, scan: Scan) -> None:
     if machine.reboot_needed():
         scan.notes.append(t("an installed update only takes effect after a reboot"))
     for name, old, new in machine.foreign_updates(m.tracker.distribution if m.tracker else "Ubuntu"):
+        if name == "nodejs" and m.nodesource():
+            continue  # its vulnerabilities are judged
         scan.notes.append(t("{name} {old} can be updated to {new} (it comes from another archive, so its "
                             "vulnerabilities are not in the lists)", name=name, old=old, new=new))  # fmt: skip
 
@@ -510,6 +524,8 @@ def scan(
             continue
         for image in same:
             image.tracker = tracker
+            out.hits = [h for h in out.hits
+                        if h.finding.image != image.image or not judge.of_distribution(h.owner, tracker)]  # fmt: skip
             count += _stage(out, _system, image, since, kev, out) or 0
             image.tracker = None
     out.examined[t("security entries for system packages")] = count

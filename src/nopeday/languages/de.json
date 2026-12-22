@@ -107,7 +107,6 @@
  "update the program that ships this file, or the dependency in its build": "das Programm aktualisieren, das diese Datei mitbringt, oder die Abhängigkeit in dessen Build",
  "version is in the affected range": "Version liegt im betroffenen Bereich",
  "taken from the CVE record, because the package databases do not list it yet": "aus dem CVE-Eintrag, weil die Paketdatenbanken es noch nicht führen",
- "the CVE record gives this name and version, but nothing confirms that it is the same project": "Name und Version passen zum CVE-Eintrag, aber nichts bestätigt, dass es dasselbe Projekt ist",
  "{distribution} says this release is not affected": "laut {distribution} ist diese Version nicht betroffen",
  "no fix from {distribution} yet": "noch keine Korrektur von {distribution}",
  "the fixed version could not be compared ({version})": "die korrigierte Version konnte nicht verglichen werden ({version})",
@@ -176,5 +175,9 @@
  "undo": "rückgängig machen",
  "{count} files could not be read: {names}": "{count} Dateien konnten nicht gelesen werden: {names}",
  "{count} folders could not be opened: {names}; with administrator rights (sudo) nopeday can look there": "{count} Ordner konnten nicht geöffnet werden: {names}; mit Administratorrechten (sudo) kann nopeday dort nachsehen",
- "no fix yet; look for a stopgap with: {command}": "noch keine Korrektur; nach einer Übergangslösung suchen mit: {command}"
+ "no fix yet; look for a stopgap with: {command}": "noch keine Korrektur; nach einer Übergangslösung suchen mit: {command}",
+ "(run it as the user {name}, who owns the folder)": "(als Benutzer {name} ausführen, dem der Ordner gehört)",
+ "the folder has this name, but the package in it calls itself {name}": "der Ordner heißt so, aber das Paket darin nennt sich selbst {name}",
+ "the name and the version fit, but nothing confirms that it is the same project": "Name und Version passen, aber nichts bestätigt, dass es dasselbe Projekt ist",
+ "update it by hand: the name of its folder has characters that cannot be shown": "von Hand aktualisieren: Der Name des Ordners enthält Zeichen, die sich nicht anzeigen lassen"
 }

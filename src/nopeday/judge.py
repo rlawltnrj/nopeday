@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import dataclasses
+import functools
 import os
+import pwd
 import re
 import shlex
 import shutil
@@ -10,7 +13,7 @@ from collections.abc import Collection
 from dataclasses import dataclass, field
 
 from . import fresh, machine, trackers
-from .lang import t
+from .lang import t, visible
 from .machine import Installed, Inventory, Process, is_local
 from .packages import Copy
 from .record import ON_DISK, Component, Record
@@ -69,10 +72,25 @@ class Machine:
     def scheme(self) -> str:
         return self.tracker.scheme if self.tracker else "dpkg"
 
+    def add_nodesource(self) -> None:
+        """
+        Node.js from NodeSource is a system package that no distribution answers for. It is judged like one from
+        nodejs.org.
+        """
+        for entry in (self.packages or {}).get("nodejs", []):
+            if "nodesource" in entry.version and not self.nodesource():
+                self.inventory.add(Copy("runtime", "node", "/usr", "/usr", entry.version.split("-")[0]))
+
+    def nodesource(self, entry: Installed | None = None) -> bool:
+        """Is there one, and is it this package?"""
+        return (entry is None or "nodesource" in entry.version) and any(
+            c.root == "/usr" for c in self.inventory.copies.get(("runtime", "node"), [])
+        )
+
     def users_of(self, copy: Copy) -> tuple[bool | None, list[Process]]:
-        key = (copy.ecosystem, copy.root)
+        key = (copy.name if copy.ecosystem == "runtime" else copy.ecosystem, copy.root)
         if key not in self.known_users:
-            self.known_users[key] = users_of(copy, self.procs)
+            self.known_users[key] = users_of(copy, self.procs, self.inventory.web)
         return self.known_users[key]
 
 
@@ -98,10 +116,8 @@ RUNTIMES = {
     "wordpress": _PHP,
     "maven": r"(?:java|jsvc)",
     "rubygems": r"(?:ruby|puma|unicorn|passenger|rails|bundle)",
-    "runtime": r"(?:python|node|php)",
 }
 KERNEL_FIX = "sudo apt update && sudo apt full-upgrade"
-WEB_ROOTS = ("/var/www", "/srv", "/usr/share/nginx", "/opt")
 
 
 def _network(procs: list[Process]) -> bool | None:
@@ -114,25 +130,47 @@ def _under(path: str | None, root: str) -> bool:
     return bool(path) and (path == root or str(path).startswith(root.rstrip("/") + "/"))
 
 
-def users_of(copy: Copy, procs: list[Process]) -> tuple[bool | None, list[Process]]:
-    """Processes that run from the project or environment a copy belongs to."""
+@functools.lru_cache(100_000)
+def _real(path: str) -> str:
+    try:
+        return os.path.realpath(path)
+    except (OSError, ValueError):
+        return path
+
+
+def users_of(copy: Copy, procs: list[Process], web: Collection[str] = ()) -> tuple[bool | None, list[Process]]:
+    """
+    Processes that run from the project or environment a copy belongs to. A folder can have two names, and a command
+    line may use the one while the kernel reports the other. web: folders that web roots link to.
+    """
     hits, unsure = [], False
-    kind, root = RUNTIMES[copy.ecosystem], copy.root
+    kind, root = copy.name if copy.ecosystem == "runtime" else RUNTIMES[copy.ecosystem], copy.root
+    roots = {root, _real(root)}
+
+    def within(path: str | None) -> bool:
+        return any(_under(path, r) for r in roots)
+
     shared = root.endswith("/.local") or root in ("/usr/local", "/usr", "/") or copy.ecosystem == "rubygems"
     shared &= copy.ecosystem != "runtime"
-    served = copy.ecosystem in ("composer", "wordpress") and any(_under(root, w) for w in WEB_ROOTS)
+    served = copy.ecosystem in ("composer", "wordpress") and (
+        any(_under(r, w) for r in roots for w in machine.WEB_ROOTS)
+        or any(_under(r, w) or _under(w, r) for r in roots for w in web)
+    )
     for p in procs:
         named = any(re.match(kind, os.path.basename(n)) for n in (p.args[0], p.exe or "", p.name))
         paths = p.paths()
-        inside = any(_under(a, root) for a in paths)
+        program = [paths[0], _real(paths[0])] if paths[0].startswith("/") else paths[:1]
+        paths += [_real(a) for a in paths if a.startswith("/")]
+        inside = any(within(a) for a in paths)
         if shared:
             unsure |= named  # any interpreter may load from a shared folder
         elif copy.ecosystem == "runtime":
-            if _under(p.exe, root):
+            embedded = any(within(x) and f"/lib{copy.name}" in x for x in p.libraries or ())  # as in uwsgi
+            if named and within(p.exe) or embedded:
                 hits.append(p)
             unsure |= named and p.exe is None
         elif copy.ecosystem == "pypi":
-            if (inside and (named or _under(paths[0], root))) or _under(p.exe, root) or _under(p.venv, root):
+            if (inside and (named or any(within(a) for a in program))) or within(p.exe) or within(p.venv):
                 hits.append(p)
             elif (
                 named
@@ -143,8 +181,10 @@ def users_of(copy: Copy, procs: list[Process]) -> tuple[bool | None, list[Proces
             ):
                 unsure = True  # which environment it uses cannot be seen from here
         elif named:
-            archive = copy.ecosystem == "maven" and any(root.rstrip("/") + "/" in a for a in (*p.args, *paths))
-            if inside or archive or served or _under(p.cwd, root):
+            archive = copy.ecosystem == "maven" and any(
+                r.rstrip("/") + "/" in a for r in roots for a in (*p.args, *paths)
+            )
+            if inside or archive or served or within(p.cwd):
                 hits.append(p)
             elif p.cwd is None or copy.ecosystem in ("composer", "wordpress"):
                 unsure = True
@@ -153,9 +193,10 @@ def users_of(copy: Copy, procs: list[Process]) -> tuple[bool | None, list[Proces
 
 def _named(copy: Copy, p: Process) -> bool:
     """The command line itself points at the package: node_modules/.bin/vite, python -m name, java -jar x.jar."""
-    folder, link = copy.path + "/", os.path.join(os.path.dirname(copy.path), ".bin", copy.name)
-    if any(a.startswith(folder) or a in (link, copy.path) for a in p.args[:6]):
-        return True
+    for path in {copy.path, _real(copy.path)}:
+        link = os.path.join(os.path.dirname(path), ".bin", copy.name)
+        if any(a.startswith(path + "/") or a in (link, path) for a in p.args[:6]):
+            return True
     module = copy.name.replace("-", "_")
     pairs = zip(p.args, p.args[1:], strict=False)
     return copy.ecosystem == "pypi" and any(x == "-m" and y.split(".")[0] == module for x, y in pairs)
@@ -201,15 +242,32 @@ def series(name: str, version: str) -> str:
 _ENV = re.compile(r".*/lib(?:64)?/python(\d+\.\d+)t?/(?:site|dist)-packages")
 
 
+_COMMAND = re.compile(r"/|(?:cd|conda|gem|npm|nvm|pipx|uv|wp) ")  # one that acts for the user who runs it
+
+
 def how_to_update(items: list[tuple[Copy, str]]) -> str:
     """
     The command of whatever manages these copies, which share one project or environment. Changing files behind
     a manager's back does not last.
     """
+    root = items[0][0].root
+    if not all(visible(x) for c, v in items for ch in (c.root, c.path, c.name, v) for x in ch):
+        # Nobody should paste a name that was made to be more than a name.
+        return t("update it by hand: the name of its folder has characters that cannot be shown")
+    command = _command(items)
+    try:
+        owner = os.stat(root).st_uid
+        name = pwd.getpwuid(owner).pw_name
+    except (OSError, KeyError):
+        return command
+    if owner in (os.geteuid(), int(os.environ.get("SUDO_UID") or -1)) or not _COMMAND.match(command):
+        return command
+    return command + "\n" + t("(run it as the user {name}, who owns the folder)", name=name)
+
+
+def _command(items: list[tuple[Copy, str]]) -> str:
     copy, target = items[0]
     root, quote = copy.root, shlex.quote
-    if not all(x.isprintable() for c, v in items for x in (c.root, c.path, c.name, v)):
-        return ""  # nobody should paste a name that was made to be more than a name
     wanted = {c.name.removeprefix("?:"): v for c, v in items}
     listed = ", ".join(f"{n} {v}" for n, v in list(wanted.items())[:4]) + (", ..." if len(wanted) > 4 else "")
     needs = "\n" + t("(needs {packages} or later)", packages=listed)  # on its own line: a command gets pasted
@@ -222,6 +280,8 @@ def how_to_update(items: list[tuple[Copy, str]]) -> str:
         return t("a cached uvx environment: run the tool again as uvx <tool>@latest") + needs
     if copy.ecosystem == "runtime":
         kept = series(copy.name, target)
+        if root == "/usr":
+            return f"sudo apt update && sudo apt install nodejs{needs}"
         if "/.nvm/" in root:
             return f"nvm install {kept}{needs}"
         if "/uv/python/" in root:
@@ -343,6 +403,8 @@ def judge_copy(copy: Copy, component: Component, m: Machine) -> Finding | None:
         return None
     if hit and guess is None:
         f.why = t("the file name fits {name}, but nothing in the file confirms it", name=component.name)
+    elif hit and copy.calls_itself:
+        f.why = t("the folder has this name, but the package in it calls itself {name}", name=copy.calls_itself)
     elif hit:
         running, users = m.users_of(copy)
         f.state, f.running, f.pids = "vulnerable", running, [p.pid for p in users]
@@ -392,6 +454,33 @@ def copies_of(component: Component, inventory: Inventory) -> list[Copy]:
     return found
 
 
+def namesakes(component: Component, record: Record, m: Machine) -> list[Finding]:
+    """
+    Some WordPress plugins are also Composer packages, and an advisory may name only that: woocommerce/woocommerce.
+    The plugin of that name is then worth a look.
+    """
+    if component.ecosystem != "composer":
+        return []
+    out = []
+    for kind in ("plugin", "theme"):
+        name = f"{kind}/{component.name.split('/')[-1]}"
+        if ("wordpress", name) in record.components:
+            continue
+        as_plugin = dataclasses.replace(component, ecosystem="wordpress", name=name)
+        for copy in m.inventory.copies.get(("wordpress", name), []):
+            if finding := judge_fresh(copy, as_plugin, fresh.POSSIBLE, m):
+                out.append(finding)
+    return out
+
+
+def of_distribution(owner: tuple[str, str] | None, tracker: Tracker | None) -> bool:
+    """
+    Files of the distribution's packages are judged by its own data: it repairs them without changing the version
+    that the project's advisory speaks of. A package from elsewhere, such as NodeSource's Node.js, is not its own.
+    """
+    return bool(owner and tracker and tracker.is_own_version(*owner))
+
+
 def judge_fresh(copy: Copy, component: Component, relation: str, m: Machine) -> Finding | None:
     """A copy judged by the CVE record alone. A shared name is worth a look, never a verdict."""
     f = judge_copy(copy, component, m)
@@ -403,7 +492,7 @@ def judge_fresh(copy: Copy, component: Component, relation: str, m: Machine) -> 
         return None
     else:
         f.state, f.fix, f.target = "unknown", "", ""
-        f.why = t("the CVE record gives this name and version, but nothing confirms that it is the same project")
+        f.why = t("the name and the version fit, but nothing confirms that it is the same project")
     return f
 
 
@@ -587,18 +676,21 @@ def judge(record: Record, m: Machine) -> Report:
     here = [c for c in components if c.ecosystem in ON_DISK]
 
     for component in here:
-        for copy in copies_of(component, m.inventory):
-            if finding := judge_copy(copy, component, m):
-                report.findings.append(finding)
+        found = [judge_copy(copy, component, m) for copy in copies_of(component, m.inventory)]
+        report.findings += [f for f in [*found, *namesakes(component, record, m)] if f]
     if here:
         labels = ", ".join(f"{c.name} ({c.ecosystem})" for c in here[:8]) + (", ..." if len(here) > 8 else "")
         folders = ", ".join(r for r in m.inventory.roots if r not in m.inventory.denied)
         report.scope.append(t("installed copies of {names} under {folders}", names=labels, folders=folders))
-    known = bool(components or answers or is_kernel)
-    if here or not known:
+    if here or not (components or answers or is_kernel):
         report.gaps += inventory_gaps(m.inventory, {c.ecosystem for c in here})
-    # GitHub's list is a part of OSV's, so its silence matters only when nobody else knew the package.
-    needed = {"api.osv.dev", "cveawg.mitre.org"} | (set() if known else {"api.github.com"})
+    # GitHub's list is a part of OSV's, so its silence matters only when no database named a package. That the
+    # distribution knows the vulnerability does not say who else is affected.
+    needed = {"api.osv.dev", "cveawg.mitre.org"}
+    if not is_kernel and all(c.sources == {"CVE record"} for c in components):
+        needed.add("api.github.com")
+    if m.system and m.system[0] == "ubuntu" and not answers:
+        needed.add("ubuntu.com")
     if missing := sorted(needed & record.silent):
         report.gaps.append(
             t("not every source answered, so something may be missing: {names}", names=", ".join(missing))
@@ -635,14 +727,17 @@ def judge(record: Record, m: Machine) -> Report:
 def judge_image(record: Record, m: Machine, report: Report) -> None:
     """One container image. Only what matters is added to the report."""
     components = [c for c in record.components.values() if c.ecosystem in ON_DISK]
-    found = [f for c in components for x in copies_of(c, m.inventory) if (f := judge_copy(x, c, m))]
+    found = [f for c in components for x in copies_of(c, m.inventory)
+             if not of_distribution(x.owner, m.tracker) and (f := judge_copy(x, c, m))]  # fmt: skip
+    found += [f for c in components for f in namesakes(c, record, m)]
     if not record.components and record.raw:
         for component, copies, relation in fresh.match(record.raw, fresh.by_name(m.inventory), m.inventory):
-            found += [f for c in copies if (f := judge_fresh(c, component, relation, m))]
+            found += [f for c in copies if not of_distribution(c.owner, m.tracker)
+                      and (f := judge_fresh(c, component, relation, m))]  # fmt: skip
     answers = tracker_answers(record, m)
     for source in sorted(answers.keys() & (m.packages or {}).keys()):
         found += [judge_package(e, answers[source], m) for e in m.packages[source]
-                  if not machine.is_kernel(e) and not machine.is_kernel_side_package(e)]  # fmt: skip
+                  if not (machine.is_kernel(e) or machine.is_kernel_side_package(e) or m.nodesource(e))]  # fmt: skip
     report.findings += [f for f in found if f.state != "fixed"]
     report.findings.sort(key=lambda f: ORDER.index(f.verdict))
     report.scope.append(t("the container image {name}", name=m.image))
@@ -693,6 +788,8 @@ def _judge_system(report: Report, m: Machine, answers: dict[str, Status], names:
                 if is_kernel and machine.is_kernel_side_package(entry):
                     label = f"{source} {entry.version}"
                     report.scope.append(t("{name}: only headers or tools, not a kernel", name=label))
+                elif m.nodesource(entry):
+                    continue  # judged with the runtimes
                 elif not (is_kernel and machine.is_kernel(entry)):  # the running kernel is judged on its own
                     report.findings.append(judge_package(entry, answers[source], m))
         listed = sorted(answers)

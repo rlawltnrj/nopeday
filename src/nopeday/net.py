@@ -56,11 +56,15 @@ def _allowed(url: str) -> bool:
 
 
 class _SameHosts(urllib.request.HTTPRedirectHandler):
+    def __init__(self, log: list[str]) -> None:
+        self.log = log
+
     def redirect_request(self, req, fp, code, msg, headers, newurl):  # type: ignore[no-untyped-def]
         old, new = urlsplit(req.full_url).hostname, urlsplit(newurl).hostname
         release = (old, new) == ("github.com", "release-assets.githubusercontent.com")
         if not _allowed(newurl) or not (old == new or release):
             raise SourceError(f"{req.full_url} redirected somewhere unexpected")
+        self.log.append(newurl.split("?")[0])  # what follows is a signature of the sender
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
@@ -71,7 +75,7 @@ class Client:
         self.token = token
         self.timeout = timeout
         self.log: list[str] = []
-        self._opener = urllib.request.build_opener(_SameHosts)
+        self._opener = urllib.request.build_opener(_SameHosts(self.log))
 
     def fetch(self, url: str, ttl: float = TTL, timeout: float | None = None) -> bytes | None:
         """The body, or None when the source says there is no such record (404)."""

@@ -1,6 +1,7 @@
 #!/bin/sh
 # A real WordPress site with old and new plugins from wordpress.org, served by Apache, in a throwaway container:
 #   docker run --rm -v "$PWD":/src:ro -v "$(command -v uv)":/usr/local/bin/uv:ro php:8.2-apache sh /src/eval/wordpress.sh
+[ -f /.dockerenv ] && [ -d /src ] || { echo "run this inside a throwaway container, as shown above" >&2; exit 2; }
 cp -r /src /tmp/s && uv venv -q -p 3.13 /tmp/v && uv pip install -q --python /tmp/v/bin/python /tmp/s
 cd /var/www/html && curl -s https://wordpress.org/wordpress-6.4.1.tar.gz | tar xz --strip-components=1
 cat > /tmp/get.py <<'P'

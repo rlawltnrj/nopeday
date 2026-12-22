@@ -39,7 +39,7 @@ see everything: `sudo "$(command -v nopeday)" scan`.
 | System packages | Ubuntu, Debian, Alpine |
 | Programs and projects on the disk | npm, Python, PHP (Composer), Java (jar and war files), Ruby |
 | WordPress | the core, plugins and themes |
-| Python, Node.js and PHP themselves | also when installed with nvm, uv or conda, and whether their series still gets fixes |
+| Python, Node.js and PHP themselves | also when installed with nvm, uv or conda, Node.js also from NodeSource, and whether their series still gets fixes |
 | Containers | images of running Docker or Podman containers; `--images` reads all of them |
 | The computer | the running kernel, a missing restart, automatic updates, the end of support |
 
@@ -102,7 +102,7 @@ $ claude plugin install nopeday --marketplace rlawltnrj/nopeday
 The program judges; the AI reads and explains. When no workaround is
 published, the AI may propose one, and `nopeday advise` checks the proposal: a measure needs its side effects, a way back
 and a way to confirm it, and a quote must be word for word in a public source. What the AI wrote is always labelled
-"AI SUGGESTION", also when it brings a quote, and nothing is executed.
+"AI SUGGESTION" or "the AI's reading", also when it brings a quote, and nothing is executed.
 
 ## How well does it work?
 
@@ -110,7 +110,7 @@ Measured on 2026-12-23, on one Ubuntu 24.04 machine (WSL) with about 2,100 disti
 
 | Test | Result |
 |---|---|
-| Whole scan against a key built from the OSV archives with separate code | all 2,734 pairs of CVE and npm or Python package found. 279 more came from new CVE records that OSV did not have |
+| Whole scan against a key built from the OSV archives with separate code | all 2,734 pairs of CVE and npm or Python package found. about 290 more came from new CVE records that OSV did not have |
 | 60 npm and Python CVEs not used in development | 59 exact, 0 wrongly called safe, 1 false alarm; after fixing it, 60 of 60 new ones exact |
 | 24 random Ubuntu CVEs against `pro fix --dry-run` | agrees on all 22 that `pro fix` answered |
 | 10 container images against Grype, vulnerabilities with a fix | everything Grype found, except 5 in Python itself whose entries our source had withdrawn. 28 more: 19 published in the last two weeks that Grype did not have yet, 4 that only Ubuntu Pro has fixed, and 5 in Python itself, of which at least 1 is a false alarm |
@@ -129,14 +129,15 @@ Not measured: the quality of AI advice, Java and Ruby programs that are running,
 ## Limits
 
 - No Fedora, RHEL, SUSE or Arch system packages, and no Go or Rust programs yet.
-- The public list of WordPress plugin vulnerabilities begins in 2022. nopeday names the plugins that are older.
+- The public list of WordPress plugin vulnerabilities begins in 2022. nopeday names the plugins whose own notes say that
+  they were last tested with a WordPress from before then; a plugin that says nothing about it is not named.
 - Alpine publishes only vulnerabilities it has fixed.
 - The lists for Python, Node.js and PHP themselves are kept by Bitnami. For Python, 75 of 81 entries we could compare
   agreed with the original CVE records.
 - Not searched: virtual machines, LXC guests, snaps, the Windows side of WSL, code bundled into other files, routers and
   other devices.
-- A new CVE record that no database has yet is found if it was published in the two weeks before the first scan or since
-  then, for 90 days.
+- A new CVE record that no database has yet is found if it was published in the two weeks before your first scan or since
+  then, up to 90 days back.
 - The end of support of Ubuntu and Debian is known only if the package `distro-info-data` is installed.
 - A program that only listens on UDP counts as open to the network if its port is below the range for outgoing questions.
 - "Running" means that a program of the same project runs, not that the vulnerable function is reached.

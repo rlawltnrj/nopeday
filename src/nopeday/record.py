@@ -9,7 +9,7 @@ from typing import Any
 
 from .net import Client, SourceError
 from .ubuntu import Tracker
-from .versions import BadVersion, Constraint, parse_range
+from .versions import BadVersion, Constraint, is_empty, parse_range
 
 ID = re.compile(r"CVE-\d{4}-\d{4,19}|GHSA(?:-[23456789cfghjmpqrvwx]{4}){3}", re.IGNORECASE)
 ECOSYSTEMS = {"npm": "npm", "wordpress": "wordpress", "pypi": "pypi", "pip": "pypi", "composer": "composer", "packagist": "composer",
@@ -98,6 +98,10 @@ def ranges(product: dict[str, Any]) -> tuple[list[list[Constraint]], bool]:
             else:
                 low = [] if start in ("0", "*", "", "n/a", "unspecified") else [(">=" if end else "=", start)]
                 high = [end] if end and end[1] != "*" else []
+                if end == ("<", start):
+                    low = []  # "version 5.4.13, less than 5.4.13" is how some say "before 5.4.13"
+                if is_empty([*low, *high]):
+                    raise BadVersion(start)
                 out.append([*low, *high])
         except BadVersion:
             clear = False
@@ -225,7 +229,10 @@ class Collector:
                         current = [] if start == "0" else [(">=", start)]
                     elif current is not None and ("fixed" in event or "last_affected" in event):
                         op, key = ("<", "fixed") if "fixed" in event else ("<=", "last_affected")
-                        comp.ranges.append([*current, (op, str(event[key]))])
+                        span = [*current, (op, str(event[key]))]
+                        if is_empty(span):
+                            comp.unreadable = True
+                        comp.ranges.append(span)
                         current = None
                 if current is not None:
                     comp.ranges.append(current)

@@ -37,6 +37,7 @@ def read_machine(client: Client, roots: list[str] | None, budget: float) -> judg
     if m.packages is None and system and system[0] == "alpine":
         with contextlib.suppress(OSError):
             m.packages = machine.apk_installed(Path("/lib/apk/db/installed").read_text())
+    m.add_nodesource()
     if system and system[0] in trackers.SUPPORTED and m.packages is not None:
         try:
             m.tracker = trackers.load(client, system)

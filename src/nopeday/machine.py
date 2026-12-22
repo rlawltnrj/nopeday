@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import csv
 import datetime as dt
+import fnmatch
 import gzip
 import ipaddress
 import os
@@ -15,6 +16,7 @@ from collections.abc import Callable, Iterable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
+from urllib.parse import unquote
 
 from . import packages
 from .packages import Copy
@@ -156,6 +158,7 @@ class Inventory:
     unread: list[str] = field(default_factory=list)  # files that should have told what is installed
     complete: bool = True
     skipped_mounts: list[str] = field(default_factory=list)
+    web: set[str] = field(default_factory=set)  # real folders that something under a web root links to
 
     def add(self, copy: Copy) -> None:
         try:
@@ -166,9 +169,11 @@ class Inventory:
         self.copies[copy.ecosystem, copy.name].append(copy)
 
 
-_DIST = re.compile(r"(.+?)-(\d[^-]*)(?:-py\d.*)?\.(?:dist|egg)-info")
-_NPM = re.compile(r"(.*?)/node_modules/(?:.*/node_modules/)?((?:@[^/]+/)?[^/@][^/]*)/package\.json")
-_ENV = re.compile(r"(.*)/lib(?:64)?/python[\d.]+t?/(?:site|dist)-packages")
+# A folder name may have a line break in it.
+_DIST = re.compile(r"(.+?)-(\d[^-]*)(?:-py\d.*)?\.(?:dist|egg)-info", re.DOTALL)
+_NPM = re.compile(r"(.*?)/node_modules/(?:.*/node_modules/)?((?:@[^/]+/)?[^/@][^/]*)/package\.json", re.DOTALL)
+_ENV = re.compile(r"(.*)/lib(?:64)?/python[\d.]+t?/(?:site|dist)-packages", re.DOTALL)
+WEB_ROOTS = ("/var/www", "/srv", "/usr/share/nginx", "/opt")
 LOCAL_DISKS = frozenset({"ext2", "ext3", "ext4", "xfs", "btrfs", "zfs", "f2fs", "overlay", "tmpfs", "bcachefs"})
 
 
@@ -188,12 +193,8 @@ def _within(path: str, folders: Iterable[str]) -> bool:
 
 
 def _units(roots: list[str], found: Inventory) -> list[str]:
-    """
-    Folders that are searched side by side: the children of each root, local disks mounted below, and folders
-    elsewhere that a child only links to, as in /var/www/shop -> /data/shop.
-    """
+    """Folders that are searched side by side: the children of each root, and local disks mounted below."""
     units = []
-    linked = set()
     for root in roots:
         level = [root]
         for _ in range(2 if root == "/home" else 1):
@@ -201,11 +202,7 @@ def _units(roots: list[str], found: Inventory) -> list[str]:
             for d in level:
                 try:
                     with os.scandir(d) as entries:
-                        for e in entries:
-                            if e.is_dir(follow_symlinks=False):
-                                deeper.append(e.path)
-                            elif e.is_symlink() and os.path.isdir(e.path):
-                                linked.add(os.path.realpath(e.path))
+                        deeper += [e.path for e in entries if e.is_dir(follow_symlinks=False)]
                 except OSError:
                     found.denied.append(d)
             level = deeper
@@ -213,19 +210,39 @@ def _units(roots: list[str], found: Inventory) -> list[str]:
     kinds = dict(_mounts())
     below = {m for m in kinds if any(m.startswith(r.rstrip("/") + "/") for r in roots)}
     found.skipped_mounts = sorted(m for m in below if kinds[m] not in LOCAL_DISKS)
-    for folder in sorted(linked):
-        if folder == "/" or _within(folder, (*roots, *_NOT_DATA)):
-            continue
-        disk = max((m for m in kinds if _within(folder, [m])), key=len, default="/")
-        if kinds.get(disk, "ext4") in LOCAL_DISKS:
-            units.append(folder)
-        else:
-            found.skipped_mounts.append(folder)
     return sorted((set(units) | below) - set(found.skipped_mounts))
+
+
+def _linked(links: list[str], found: Inventory, searched: set[str]) -> list[str]:
+    """
+    Links that lead out of the searched folders, as in /var/www/shop -> /data/shop. They are searched under the name
+    of the link, because web servers and commands use that one.
+    """
+    kinds, out = dict(_mounts()), []
+    for link in sorted(links, key=lambda p: (not _within(p, WEB_ROOTS), p)):
+        real = os.path.realpath(link)
+        if real == "/" or not os.path.isdir(real):
+            continue
+        if _within(link, WEB_ROOTS):
+            found.web.add(real)
+        # A folder "node_modules" may link to one of another name, which is not recognised on its own.
+        renamed = os.path.basename(link) == "node_modules" != os.path.basename(real)
+        if real in searched or _within(real, _NOT_DATA) or _within(real, (*found.roots, *searched)) and not renamed:
+            continue
+        disk = kinds.get(max((m for m in kinds if _within(real, [m])), key=len, default="/"), "ext4")
+        if disk in LOCAL_DISKS:
+            searched.add(real)
+            out.append(link)
+        elif disk not in ("9p", "drvfs") and real not in found.skipped_mounts:  # the Windows side is never searched
+            found.skipped_mounts.append(real)
+    return out
 
 
 WANTED = ("*/node_modules/*/package.json", "*.dist-info", "*.egg-info", "*/composer/installed.json",
           "*/specifications/*.gemspec", "*.jar", "*.war", "*/wp-includes/version.php", *packages.HEADERS)  # fmt: skip
+
+
+_WANTED = re.compile("|".join(fnmatch.translate(p) for p in WANTED))
 
 
 def _find(unit: str, deadline: float, depth: int | None = None) -> tuple[list[str], list[str], bool]:
@@ -249,14 +266,15 @@ def _find(unit: str, deadline: float, depth: int | None = None) -> tuple[list[st
     ]
     for n, wanted in enumerate(WANTED):
         command += (["-o"] if n else []) + ["-path", wanted]
-    command += [")", "-print0"]
+    command += ["-o", "-type", "l", ")", "-print0"]
     try:
         done = subprocess.run(command, capture_output=True, timeout=max(0.1, deadline - time.monotonic()),
                               check=False, env={**os.environ, "LC_ALL": "C"})  # fmt: skip
     except (OSError, subprocess.SubprocessError):
         return [], [], False
     paths = [os.fsdecode(p) for p in done.stdout.split(b"\0") if p]
-    denied = re.findall(rb"^find: .(.+).: Permission denied$", done.stderr, re.MULTILINE)
+    # GNU: find: '/root': Permission denied. BusyBox: find: /root: Permission denied.
+    denied = re.findall(rb"^find: '?(.+?)'?: Permission denied$", done.stderr, re.MULTILINE)
     return paths, [os.fsdecode(d) for d in denied], True
 
 
@@ -272,11 +290,24 @@ def inventory(roots: list[str], budget: float = 90) -> Inventory:
         shallow = {os.path.dirname(u) for u in units} | set(found.roots)  # files beside the searched folders
         jobs = [(u, None) for u in units] + [(d, 1) for d in shallow if d not in units]
         results = list(pool.map(lambda job: _find(job[0], deadline, job[1]), jobs))
+        fresh, searched, seen = results, set(), set()
+        while True:  # what is linked can hold links again; no folder is searched twice
+            links = _linked([p for paths, _, _ in fresh for p in paths if os.path.islink(p)], found, searched)
+            if not links:
+                break
+            fresh = list(pool.map(lambda link: _find(link + "/", deadline), links))
+            for paths, _, _ in fresh:  # one folder can be linked twice
+                paths[:] = [
+                    os.path.normpath(p) for p in paths if (r := os.path.realpath(p)) not in seen and not seen.add(r)
+                ]
+            results += fresh
     archives, node = [], []
     for paths, denied, complete in results:
         found.denied += [d for d in denied if d not in found.denied]
         found.complete &= complete
         for path in paths:
+            if not _WANTED.fullmatch(path):
+                continue  # a link, looked at above
             if path.endswith((".jar", ".war")):
                 archives.append(path)
             elif path.endswith("/package.json"):
@@ -300,8 +331,14 @@ def _safely(found: Inventory, path: str, reader: Callable[[str], list[Copy] | No
         return None
 
 
+_RESOLVED = re.compile(r"https?://[^/]+/(?:[^@]*/)?((?:@[^/]+/)?[^/]+)/-/[^/]+\.tgz")
+
+
 def _npm(path: str) -> list[Copy]:
-    """The package in a folder of node_modules. Its own name counts: "npm install old@npm:demo@1" makes a folder "old"."""
+    """
+    The package in a folder of node_modules. The name inside can differ from the folder's: "npm install old@npm:demo@1"
+    makes a folder "old", but a package can also lie about its name. The lock file knows what was fetched.
+    """
     m = _NPM.fullmatch(path)
     if not m:
         return []
@@ -312,7 +349,17 @@ def _npm(path: str) -> list[Copy]:
         version = str(data["version"]) if data.get("version") else None
     except (packages.Unreadable, AttributeError):
         pass  # reported as "version could not be read" if anything is known about a package of this name
-    return [Copy("npm", name, folder, m[1] or "/", version)]
+    root = m[1] or "/"
+    if name == m[2]:
+        return [Copy("npm", name, folder, root, version)]
+    try:
+        entry = packages.load_json(os.path.join(root, "node_modules", ".package-lock.json"))["packages"]
+        fetched = _RESOLVED.fullmatch(entry[os.path.relpath(folder, root)]["resolved"])
+    except (packages.Unreadable, KeyError, TypeError, ValueError):
+        fetched = None
+    if fetched:
+        return [Copy("npm", unquote(fetched[1]), folder, root, version)]
+    return [Copy("npm", name, folder, root, version), Copy("npm", m[2], folder, root, version, calls_itself=name)]
 
 
 def _add(found: Inventory, path: str) -> None:

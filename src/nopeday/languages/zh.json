@@ -107,7 +107,6 @@
  "update the program that ships this file, or the dependency in its build": "更新附带此文件的程序，或其构建中的依赖",
  "version is in the affected range": "版本在受影响范围内",
  "taken from the CVE record, because the package databases do not list it yet": "软件包数据库尚未收录，依据 CVE 记录判断",
- "the CVE record gives this name and version, but nothing confirms that it is the same project": "CVE 记录中的名称和版本相符，但无法确认是同一个项目",
  "{distribution} says this release is not affected": "{distribution} 表示此版本不受影响",
  "no fix from {distribution} yet": "{distribution} 尚无修复",
  "the fixed version could not be compared ({version})": "无法比较修复版本（{version}）",
@@ -176,5 +175,9 @@
  "undo": "如何撤销",
  "{count} files could not be read: {names}": "有 {count} 个文件无法读取：{names}",
  "{count} folders could not be opened: {names}; with administrator rights (sudo) nopeday can look there": "有 {count} 个文件夹无法打开：{names}；以管理员权限 (sudo) 运行 nopeday 即可查看",
- "no fix yet; look for a stopgap with: {command}": "尚无修复；查看临时办法：{command}"
+ "no fix yet; look for a stopgap with: {command}": "尚无修复；查看临时办法：{command}",
+ "(run it as the user {name}, who owns the folder)": "（请以文件夹所有者 {name} 的身份运行）",
+ "the folder has this name, but the package in it calls itself {name}": "文件夹是这个名称，但其中的软件包自称 {name}",
+ "the name and the version fit, but nothing confirms that it is the same project": "名称和版本都符合，但没有依据能确认是同一个项目",
+ "update it by hand: the name of its folder has characters that cannot be shown": "请手动更新：其文件夹名称含有无法显示的字符"
 }

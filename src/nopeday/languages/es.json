@@ -107,7 +107,6 @@
  "update the program that ships this file, or the dependency in its build": "actualice el programa que incluye este archivo, o la dependencia en su compilación",
  "version is in the affected range": "la versión está en el rango afectado",
  "taken from the CVE record, because the package databases do not list it yet": "según el registro CVE, porque las bases de datos de paquetes aún no lo incluyen",
- "the CVE record gives this name and version, but nothing confirms that it is the same project": "el nombre y la versión coinciden con el registro CVE, pero nada confirma que sea el mismo proyecto",
  "{distribution} says this release is not affected": "{distribution} dice que esta versión no está afectada",
  "no fix from {distribution} yet": "aún sin corrección de {distribution}",
  "the fixed version could not be compared ({version})": "no se pudo comparar la versión corregida ({version})",
@@ -176,5 +175,9 @@
  "undo": "cómo deshacerlo",
  "{count} files could not be read: {names}": "no se pudieron leer {count} archivos: {names}",
  "{count} folders could not be opened: {names}; with administrator rights (sudo) nopeday can look there": "no se pudieron abrir {count} carpetas: {names}; con permisos de administrador (sudo) nopeday puede verlas",
- "no fix yet; look for a stopgap with: {command}": "aún no hay corrección; busque una medida temporal con: {command}"
+ "no fix yet; look for a stopgap with: {command}": "aún no hay corrección; busque una medida temporal con: {command}",
+ "(run it as the user {name}, who owns the folder)": "(ejecútelo como el usuario {name}, dueño de la carpeta)",
+ "the folder has this name, but the package in it calls itself {name}": "la carpeta tiene este nombre, pero el paquete que contiene se llama a sí mismo {name}",
+ "the name and the version fit, but nothing confirms that it is the same project": "el nombre y la versión coinciden, pero nada confirma que sea el mismo proyecto",
+ "update it by hand: the name of its folder has characters that cannot be shown": "actualícelo a mano: el nombre de su carpeta tiene caracteres que no se pueden mostrar"
 }

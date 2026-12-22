@@ -7,7 +7,7 @@ from collections.abc import Callable
 from functools import cmp_to_key
 
 from . import judge
-from .lang import N, t
+from .lang import N, t, visible
 from .packages import Copy
 from .record import ON_DISK, Record
 from .scan import RANK, Hit, Scan
@@ -41,12 +41,11 @@ TITLES = {
     "watch": N("No fix yet, and serious: look for a stopgap with 'nopeday check <id>'"),
     "possible": N("Could not be decided: look at these yourself"),
 }
-_HIDDEN = "\u202a\u202b\u202d\u202e\u2066\u2067\u2068"
 
 
 def clean(text: str) -> str:
     """Public text and file names must not control the terminal."""
-    return "".join(c if c == "\n" or (c.isprintable() and c not in _HIDDEN) else " " for c in text)
+    return "".join(c if c == "\n" or visible(c) else " " for c in text)
 
 
 def say(text: str = "", indent: str = "") -> None:
@@ -155,10 +154,11 @@ def _ids(items: list[Hit]) -> list[str]:
 def _flags(items: list[Hit]) -> str:
     worst = min((h.severity for h in items), key=lambda s: RANK.get(s, 9))
     used = [h.finding for h in items if h.finding.running]
+    unclear = any(h.finding.running is None for h in items)
     running = t("running") if any(f.sure for f in used) else usage(used[0]).split(", ")[0] if used else ""
     flags = [t("MALICIOUS PACKAGE") if any(h.malicious for h in items) else "", t(SEVERITY.get(worst, worst)),
              t("exploited in the wild") if any(h.exploited for h in items) else "",
-             running or t("not seen running"),
+             running or (t("cannot tell whether it runs") if unclear else t("not seen running")),
              t("open to the network") if any(h.finding.network for h in items) else ""]  # fmt: skip
     return ", ".join(f for f in flags if f)
 

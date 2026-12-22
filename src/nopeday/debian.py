@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from .lang import N
@@ -10,6 +11,7 @@ from .ubuntu import Status, Tracker
 from .versions import BadVersion, satisfies
 
 URL = "https://security-tracker.debian.org/tracker/data/json"
+_ELSEWHERE = re.compile(r"nodesource|pgdg|\+0~20\d{6}")  # NodeSource, PostgreSQL, Sury (PHP)
 _WHY = {"ignored": N("no fix is planned"), "postponed": N("the fix was postponed")}
 
 
@@ -54,6 +56,8 @@ class DebianTracker(Tracker):
         The tracker lists only the current versions. An older one is an update that is missing; a newer one
         was built by somebody else, or is a backport the tracker does not follow.
         """
+        if _ELSEWHERE.search(version):
+            return False
         known = list((self.packages.get(source) or {}).get("source_versions") or {})
         try:
             return any(satisfies("dpkg", version, [("<=", v)]) for v in known)

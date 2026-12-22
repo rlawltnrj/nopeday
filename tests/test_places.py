@@ -292,9 +292,9 @@ def layer(files, links=()):
     raw = io.BytesIO()
     with tarfile.open(fileobj=raw, mode="w") as tar:
         for name, text in files.items():
-            info = tarfile.TarInfo(name)
-            info.size = len(text.encode())
-            tar.addfile(info, io.BytesIO(text.encode()))
+            info, data = tarfile.TarInfo(name), text if isinstance(text, bytes) else text.encode()
+            info.size = len(data)
+            tar.addfile(info, io.BytesIO(data))
         for name, target in links:
             info = tarfile.TarInfo(name)
             info.type, info.linkname = tarfile.SYMTYPE, target

@@ -1,6 +1,7 @@
 #!/bin/sh
 # Does nopeday see what runs and what listens? Starts servers whose answer is known, inside a throwaway container:
 #   docker run --rm --cap-add SYS_PTRACE -v "$PWD":/src:ro -v "$(command -v uv)":/usr/local/bin/uv:ro node:22-bookworm sh /src/eval/usage.sh
+[ -f /.dockerenv ] && [ -d /src ] || { echo "run this inside a throwaway container, as shown above" >&2; exit 2; }
 [ -n "$DEBUG" ] || exec 2>/dev/null
 cp -r /src /tmp/s && cd /tmp/s && uv venv -q -p 3.13 /tmp/v && uv pip install -q --python /tmp/v/bin/python /tmp/s
 useradd -m web

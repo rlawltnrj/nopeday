@@ -107,7 +107,6 @@
  "update the program that ships this file, or the dependency in its build": "mettez à jour le programme qui fournit ce fichier, ou la dépendance dans sa compilation",
  "version is in the affected range": "la version est dans la plage touchée",
  "taken from the CVE record, because the package databases do not list it yet": "d'après la fiche CVE, car les bases de paquets ne la connaissent pas encore",
- "the CVE record gives this name and version, but nothing confirms that it is the same project": "le nom et la version correspondent à la fiche CVE, mais rien ne confirme qu'il s'agit du même projet",
  "{distribution} says this release is not affected": "{distribution} indique que cette version n'est pas touchée",
  "no fix from {distribution} yet": "pas encore de correctif de {distribution}",
  "the fixed version could not be compared ({version})": "la version corrigée n'a pas pu être comparée ({version})",
@@ -176,5 +175,9 @@
  "undo": "comment l'annuler",
  "{count} files could not be read: {names}": "{count} fichiers n'ont pas pu être lus : {names}",
  "{count} folders could not be opened: {names}; with administrator rights (sudo) nopeday can look there": "{count} dossiers n'ont pas pu être ouverts : {names} ; avec les droits d'administrateur (sudo), nopeday peut y regarder",
- "no fix yet; look for a stopgap with: {command}": "pas encore de correctif ; cherchez une parade avec : {command}"
+ "no fix yet; look for a stopgap with: {command}": "pas encore de correctif ; cherchez une parade avec : {command}",
+ "(run it as the user {name}, who owns the folder)": "(à lancer en tant qu'utilisateur {name}, propriétaire du dossier)",
+ "the folder has this name, but the package in it calls itself {name}": "le dossier porte ce nom, mais le paquet qu'il contient se nomme lui-même {name}",
+ "the name and the version fit, but nothing confirms that it is the same project": "le nom et la version correspondent, mais rien ne confirme qu'il s'agit du même projet",
+ "update it by hand: the name of its folder has characters that cannot be shown": "à mettre à jour à la main : le nom de son dossier contient des caractères impossibles à afficher"
 }
