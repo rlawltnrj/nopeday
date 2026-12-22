@@ -482,3 +482,12 @@ def test_an_urgent_place_is_reported_once_with_one_command(capsys):
     out = capsys.readouterr().out
     assert out.count("/srv/a (npm)") == 1 and "npm audit fix" in out and "x 1.0.0 -> 1.0.5" in out
     assert "A fix is waiting" not in out
+
+
+def test_a_series_without_support_is_said(tmp_path):
+    for name, version in (("a", "7.4.33"), ("b", "8.1.20"), ("c", "8.4.1"), ("d", "9.0.1")):
+        write(tmp_path / name / "include/php/main/php_version.h", f'#define PHP_VERSION "{version}"\n')
+    result = scan.Scan("")
+    scan._old_runtimes([box(tmp_path)], dt.date(2026, 6, 1), result)
+    said = " ".join(result.notes)
+    assert "7.4.33" in said and "8.1.20" in said and "8.4.1" not in said and "9.0.1" not in said

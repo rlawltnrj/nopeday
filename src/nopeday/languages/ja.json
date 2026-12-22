@@ -153,5 +153,6 @@
  "the fix was postponed": "修正は延期されました",
  "no fix is planned": "修正の予定はありません",
  "install a newer {name} from where this one came from": "この {name} の入手元から新しいバージョンをインストールしてください",
- "not fixed in the {series} series, only in {version}": "{series} 系では修正されず、{version} でのみ修正"
+ "not fixed in the {series} series, only in {version}": "{series} 系では修正されず、{version} でのみ修正",
+ "{name} {version} in {place} no longer gets security fixes, and new vulnerabilities are often not listed for it: plan the move to a newer series": "{place} の {name} {version} はセキュリティ修正が終了しており、新しい脆弱性がリストに載らないことも多くあります。新しい系列への移行を計画してください"
 }

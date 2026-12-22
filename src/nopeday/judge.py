@@ -168,7 +168,7 @@ def _target(copy: Copy, component: Component) -> str:
         return ""
 
 
-def _series(name: str, version: str) -> str:
+def series(name: str, version: str) -> str:
     """The part of a version that an update keeps: 3.12 for Python, 24 for Node.js."""
     return ".".join(version.split(".")[: 1 if name == "node" else 2])
 
@@ -191,11 +191,11 @@ def how_to_update(items: list[tuple[Copy, str]]) -> str:
     if "/.cache/uv/" in root:
         return t("a cached uvx environment: run the tool again as uvx <tool>@latest") + needs
     if copy.ecosystem == "runtime":
-        series = _series(copy.name, target)
+        kept = series(copy.name, target)
         if "/.nvm/" in root:
-            return f"nvm install {series}{needs}"
+            return f"nvm install {kept}{needs}"
         if "/uv/python/" in root:
-            return f"uv python upgrade {series}{needs}"
+            return f"uv python upgrade {kept}{needs}"
         if os.path.isdir(os.path.join(root, "conda-meta")):
             return f"conda update -p {quote(root)} {quote({'node': 'nodejs'}.get(copy.name, copy.name))}{needs}"
         return t("install a newer {name} from where this one came from", name=copy.name) + needs
@@ -268,10 +268,10 @@ def judge_copy(copy: Copy, component: Component, m: Machine) -> Finding | None:
         f.target = _target(copy, component)
         f.fix = how_to_update([(copy, f.target)]) if f.target else ""
         f.why = t("version is in the affected range")
-        if copy.ecosystem == "runtime" and _series(copy.name, f.target) != _series(copy.name, copy.version):
+        if copy.ecosystem == "runtime" and series(copy.name, f.target) != series(copy.name, copy.version):
             if f.target:
                 f.why = t("not fixed in the {series} series, only in {version}",
-                          series=_series(copy.name, copy.version), version=f.target)  # fmt: skip
+                          series=series(copy.name, copy.version), version=f.target)  # fmt: skip
             f.fix = f.target = ""
         if m.image:
             _in_image(f, m)

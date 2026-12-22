@@ -153,5 +153,6 @@
  "the fix was postponed": "la corrección se aplazó",
  "no fix is planned": "no hay corrección prevista",
  "install a newer {name} from where this one came from": "instale un {name} más nuevo desde donde obtuvo este",
- "not fixed in the {series} series, only in {version}": "no corregido en la serie {series}, solo en {version}"
+ "not fixed in the {series} series, only in {version}": "no corregido en la serie {series}, solo en {version}",
+ "{name} {version} in {place} no longer gets security fixes, and new vulnerabilities are often not listed for it: plan the move to a newer series": "{name} {version} en {place} ya no recibe correcciones de seguridad y las vulnerabilidades nuevas a menudo no lo mencionan: planifique el paso a una serie más nueva"
 }

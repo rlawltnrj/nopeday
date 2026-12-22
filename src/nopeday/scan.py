@@ -380,6 +380,35 @@ def _wsl_kernel(client: Client, m: judge.Machine, scan: Scan) -> None:
                             "wsl --update, then wsl --shutdown", old=mine[0], new=latest[1]))  # fmt: skip
 
 
+# When each series stops getting security fixes. From python.org, nodejs.org and php.net; a series not listed is newer.
+ENDS = {
+    "python": {"3.8": "2024-10-07", "3.9": "2025-10-31", "3.10": "2026-10-31", "3.11": "2027-10-31", "3.12": "2028-10-31",
+               "3.13": "2029-10-31", "3.14": "2030-10-31"},
+    "node": {"18": "2025-04-30", "19": "2023-06-01", "20": "2026-04-30", "21": "2024-06-01", "22": "2027-04-30",
+             "23": "2025-06-01", "24": "2028-04-30", "25": "2026-06-01"},
+    "php": {"8.0": "2023-11-26", "8.1": "2025-12-31", "8.2": "2026-12-31", "8.3": "2027-12-31", "8.4": "2028-12-31",
+            "8.5": "2029-12-31"},
+}  # fmt: skip
+
+
+def _old_runtimes(machines: list[judge.Machine], today: dt.date, scan: Scan) -> None:
+    """Nobody looks whether a new vulnerability concerns a series that has ended, so the lists stay silent about it."""
+    for m in machines:
+        for (ecosystem, name), copies in m.inventory.copies.items():
+            if ecosystem != "runtime":
+                continue
+            for copy in copies:
+                series = judge.series(name, copy.version or "")
+                known = ENDS[name]
+                number = [int(x) for x in series.split(".") if x.isdigit()]
+                oldest = min([int(x) for x in s.split(".")] for s in known)
+                end = known.get(series) or ("" if not number or number > oldest else "?")
+                if end and (end == "?" or end < str(today)):
+                    scan.notes.append(t("{name} {version} in {place} no longer gets security fixes, and new vulnerabilities "
+                                        "are often not listed for it: plan the move to a newer series",
+                                        name=name, version=copy.version, place=m.image or copy.root))  # fmt: skip
+
+
 def _upkeep(m: judge.Machine, today: dt.date, scan: Scan) -> None:
     """The three settings that matter more than any single CVE, and programs from other archives."""
     end = machine.end_of_support(m.system)
@@ -441,6 +470,7 @@ def scan(
     out.examined[t("security entries for system packages")] = count
     _wsl_kernel(client, m, out)
     _upkeep(m, today, out)
+    _old_runtimes(machines, today, out)
     out.gaps += judge.inventory_gaps(m.inventory)
     out.hits.sort(key=Hit.order)
     return out
