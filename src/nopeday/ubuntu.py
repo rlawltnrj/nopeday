@@ -32,7 +32,7 @@ class Tracker:
 
     @classmethod
     def load(cls, client: Client, codename: str) -> Tracker:
-        raw = client.fetch(URL.format(codename), ttl=6 * 3600, timeout=60)
+        raw = client.fetch(URL.format(codename), timeout=60)
         if raw is None:
             raise SourceError(f"Canonical has no security data for {codename}")
         try:

@@ -6,11 +6,13 @@ English | [한국어](docs/README.ko.md) | [日本語](docs/README.ja.md) | [中
 
 AI now finds vulnerabilities faster than people can read about them. Large companies have a team for that. A shop, a
 clinic, a workshop or a studio with one server and nobody in charge of security does not. nopeday is made for them: one
-command, a short list in plain words, and what to type next. It is free and always will be.
+window, a short list in plain words, and a button that updates. It is free and always will be.
 
 The name: a 0-day should be a nope-day.
 
-A test server with WordPress 6.4.1 and a few old plugins (a real run; long lines are cut):
+![The window of nopeday: what to update, why it matters, what happens then, and one button for all of it](https://raw.githubusercontent.com/rlawltnrj/nopeday/main/docs/window.png)
+
+The same as text, on a test server with WordPress 6.4.1 and a few old plugins (a real run; long lines are cut):
 
 ![nopeday lists what to do first: the WordPress site with 72 known vulnerabilities and the command that updates it, then the system packages](https://raw.githubusercontent.com/rlawltnrj/nopeday/main/docs/demo.svg)
 
@@ -21,34 +23,99 @@ inside WSL and sees only the Linux side.
 
 ```console
 $ uv tool install git+https://github.com/rlawltnrj/nopeday     # or: pipx install git+https://...
-$ nopeday                          # look at this computer and show what to do first
+$ nopeday                          # open the window: look at this computer, then update what you choose
+$ nopeday tui                      # the same inside the terminal, for a computer without a desktop
+$ nopeday cli                      # the same as text
+$ nopeday scan --server root@203.0.113.7    # look at a server of yours over ssh
 $ nopeday check CVE-2026-140097    # one vulnerability in detail, with published workarounds
 ```
 
-The first scan downloads up to 350 MB of public lists. Later ones take well under a minute.
+The first scan downloads up to 350 MB of public lists. After that only what is new is fetched, mostly a few MB, and a scan takes
+well under a minute.
 
-Looking changes nothing, and nothing is attacked or tested. The only command that changes something is `nopeday fix`, see
-below.
+Looking changes nothing, and nothing is attacked or tested. Something is changed only when you update it, and only after nopeday
+has shown you the commands and you have said yes to them, see below.
 
-It works without root and then says which folders and programs of other users it could not look into. On a server, let it
-see everything: `sudo "$(command -v nopeday)" scan`.
+It works without root and then says which folders and programs of other users it could not look into. To let it see
+everything: `sudo "$(command -v nopeday)" scan`.
+
+## A window, the terminal, or text
+
+| | |
+|---|---|
+| `nopeday` | **A window**, for people who have never typed a command: what is wrong, why it matters, what an update does, and one button |
+| `nopeday tui` | **The same inside the terminal**, with the mouse or the arrow keys. For servers, and wherever no window can open; then `nopeday` goes there by itself |
+| `nopeday cli` | **Text**, for scripts and for those who like it. `nopeday cli fix` updates step by step |
+
+**Update all** installs one after the other. First it shows every command that would run, and asks once. If one does not end well, it
+stops and asks whether to go on. The switch beside each update leaves it out, and "Only this one" updates just that one. While it runs
+you see how far it is, it asks for the password when the system wants one, and at the end it looks again by itself.
+
+**More details** turns the same window into one for professionals, with IDs, versions, paths, commands and the whole output. You can also
+find a program or a CVE number, save a report, see what was updated before (also with `nopeday history`), have it look every day, and
+change the language. Bright, dark or as your computer has it: the choice is at the bottom left and in the settings, and is remembered.
+
+The window is drawn by a browser that you have: Chrome, Edge, Chromium, Brave or Vivaldi, inside WSL the Chrome or Edge of Windows.
+It is no website: nopeday serves it only on this computer, only to the window it has opened, and only as long as that is open. See
+[SECURITY.md](https://github.com/rlawltnrj/nopeday/blob/main/SECURITY.md) for how others are kept out.
+
+## New ones every day
+
+New vulnerabilities become known every day, and malicious packages every few minutes: on 2026-12-23, 1,228 of the 326,480 records that nopeday
+uses had changed within a day. So each look first brings the lists up to date if they are older than an hour. It fetches what is new, changed or
+withdrawn since the last time, not everything again, and what it has then is exactly what a new download would be. The window says from when the
+lists are, also when older ones had to be used because there was no network, marks what has been new on this computer since yesterday, and says so when it is time to look again.
+
+`nopeday schedule --install`, or "Look every day by itself" in the settings, does what it says, and `nopeday last` shows the result.
+
+nopeday also says when there is a new version of itself. "Update nopeday itself" in the settings, or `nopeday self-update`, shows the command and asks.
+
+## Your servers
+
+Choose **Servers** in the window (`s` in the terminal), or give `--server` what you type after `ssh`:
+
+```console
+$ nopeday scan --server root@203.0.113.7
+$ nopeday scan --server "-p 2222 -i ~/.ssh/shop admin@shop.example"
+$ nopeday server add root@203.0.113.7        # offer it in the window
+```
+
+- It uses the `ssh` you already have, with its keys and settings. When ssh asks for a password or whether it is the right server, the window
+  shows the question and hands your answer to ssh. The password is not kept, logged or sent anywhere else. With `nopeday tui` and as text you
+  answer ssh itself.
+- **Servers are only read.** Nothing is installed, changed or left there, and nothing is updated from here: nopeday shows the command, and you
+  run it there after a backup.
+- The one thing that needs room for a moment are containers: Docker writes a copy of an image before it hands it out, and nopeday puts the package
+  lists of it into `/tmp`. Both are deleted at once. If there is little free space, the image is not read, and nopeday says so. `--no-images` leaves
+  containers out.
+- The comparing is done on your computer, because it needs about 1 GB of memory and the public lists. On the server a small program
+  reads what is installed, with the lowest priority, out of memory, and is gone afterwards.
+- The server needs Python 3.9 or newer. A login that is not root sees less, and nopeday says what it could not see.
+- What a server answers is treated as data from a stranger, because it may be the one that was broken into. The commands you see are made on your
+  computer, not there. But a server that somebody else controls can lie about what is installed, so "nothing found" is not proof there.
 
 ## What you can type
 
 | Command | What it does |
 |---|---|
-| `nopeday` | the first screen: up to five things to do first, and how much more there is |
+| `nopeday`, `nopeday gui` | the window; where none can open, the same inside the terminal; without a terminal, the same as `nopeday scan` |
+| `nopeday tui` | the same inside the terminal |
+| `nopeday cli` | the first page as text: up to five things to do first, and how much more there is. The same as `nopeday scan` |
 | `nopeday scan --all` | every detail |
 | `nopeday scan --new` | only what was not there last time |
 | `nopeday scan --html report.html` | a report for the browser, to print or to hand to the owner of the server. It lists what is installed, so choose who gets it |
 | `nopeday check CVE-...` | one vulnerability; `nopeday CVE-...` is enough |
-| `nopeday fix` | runs updates one after the other, each only after your yes, and looks again afterwards |
+| `nopeday scan --server ADDRESS` | a server of yours, over ssh; also with `check`, `--all`, `--html` and `--json` |
+| `nopeday server` | the servers that the window offers; `add` and `remove` change the list |
+| `nopeday fix` | the window; `nopeday cli fix` runs updates one after the other as text, each only after your yes, and looks again afterwards |
+| `nopeday history` | what was updated with nopeday, when, with which commands, and how it ended |
+| `nopeday self-update` | a newer nopeday, if there is one, after a yes |
 | `nopeday ignore CVE-...` or `nopeday ignore /folder` | leaves it out from now on. Every scan still says how much that hides, and an ID that is used in attacks later comes back |
 | `nopeday schedule` | shows how to scan every day; `--install` sets it up, and `nopeday last` shows the result |
 
-`nopeday fix` runs only updates of `apt`, `apk`, `nvm`, `uv`, `pipx` and `conda` (there also `pip`), and of npm itself.
-It needs a terminal, so no script and no AI can say yes by accident, and without an answer nothing happens. It only
-touches places you have set up: your own nvm, uv and pipx folders and the environments conda has noted. A folder you merely
+nopeday runs only updates of `apt`, `apk`, `nvm`, `uv`, `pipx` and `conda` (there also `pip`), and of npm itself.
+A yes counts only from you, in its own window or at a terminal, so no script and no AI can say it by accident, and without an answer nothing
+happens. It only touches places you have set up: your own nvm, uv and pipx folders and the environments conda has noted. A folder you merely
 downloaded may bring its own `npm` or `conda`, so nothing in it is ever started. What could break a website or a project of yours (WordPress, Composer, npm and `pip` in a project, containers) is shown for you to
 do, because somebody has to see whether everything still works. An update can always go wrong: have a backup.
 
@@ -88,11 +155,14 @@ vulnerabilities stay as published. Corrections by native speakers are very welco
 
 ## Privacy
 
-What is installed here never leaves this computer. nopeday downloads public lists, the same ones for everybody, and
+What is installed here never leaves this computer, and what is found on a server of yours comes only to this computer, through
+ssh. nopeday downloads public lists, the same ones for everybody, and
 compares them here. What the sources can see:
 
-- which lists are downloaded, for example the one for npm or for Ubuntu 24.04;
+- which lists are downloaded, for example the one for npm or for Ubuntu 24.04. To bring them up to date, every record that has changed is
+  fetched, whether it is installed here or not. That shows when you looked last, and nothing else;
 - with `nopeday check`, the ID you asked about;
+- once a day, that somebody asks GitHub for the newest version of nopeday;
 - your GitHub account, if you set `GITHUB_TOKEN` yourself. Without it GitHub answers only 60 requests an hour, which is
   enough for a few scans. The token goes to `api.github.com` and nowhere else, and it needs no permissions.
 
@@ -139,6 +209,9 @@ Measured on 2026-12-23, on one Ubuntu 24.04 machine (WSL) with about 2,100 disti
 | A real WordPress 6.4.1 site with 5 old and 2 new plugins, 2 themes and a Composer project | nothing wrong after a fix: old plugins from before 2022 were first passed over in silence, now nopeday says that the public list does not reach back that far |
 | `nopeday fix` in containers with old versions, a yes to everything, then another look | system packages, a uv tool, and a conda environment with Python, Node.js and pip packages: nothing known left. For nvm and uv the new version is installed and the old one stays, as nopeday says. The first tries found several mistakes, among them names that conda refuses, which 0.1.0 still showed |
 | The same with downloaded folders that look like nvm, Node.js and conda and bring programs of their own | none of these programs was started. A review before the release had found that they would have been |
+| The same updates by somebody who only presses keys in the terminal, or who uses the window, with a password for `sudo` | as above, and the password was never shown or sent back |
+| An Ubuntu 24.04 server in a container over ssh, against the same look from inside it | the same 245 findings (from inside, SQLite also counts as running, because nopeday itself uses it), no new file and no program left there. Not tried: a server far away, and one with many sites |
+| All seven OSV lists, each with 600 records made old, removed or invented, then brought up to date | the same as a new download, in all 319,760 entries. A whole scan of this machine gave the same 4,776 findings as with new downloads |
 | Order of 8,914 pairs of Debian versions against `dpkg` | the same |
 
 Is it better than just asking an AI? For one CVE, hardly. Claude Code answered 13 new questions about this machine with
@@ -165,7 +238,10 @@ Not measured: the quality of AI advice, Java and Ruby programs that are running,
 - The end of support of Ubuntu and Debian is known only if the package `distro-info-data` is installed.
 - A program that only listens on UDP counts as open to the network if its port is below the range for outgoing questions.
 - "Running" means that a program of the same project runs, not that the vulnerable function is reached.
-- Programs of other users can only be seen fully with `sudo`. Without it nopeday says that it cannot tell.
+- The window needs one of the browsers named above. As root or over ssh nopeday opens none and goes on inside the terminal.
+- Servers have to be Linux, reachable with `ssh`, and looked at one at a time. `nopeday ignore`, `schedule` and `scan --new` are
+  about this computer only.
+- Programs of other users can only be seen fully with `sudo`, on a server with a login as root. Without it nopeday says that it cannot tell.
 - "Nothing found" never means "secure". It means that nothing known was found in the places searched.
 
 ## License

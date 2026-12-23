@@ -44,6 +44,16 @@ def use(code: str) -> None:
     _catalog.update(load(code) | {_CODE: code})
 
 
+def present() -> dict[str, str]:
+    """What is in use, for the part of this program that runs on a server."""
+    return dict(_catalog)
+
+
+def adopt(catalog: dict[str, str]) -> None:
+    _catalog.clear()
+    _catalog.update(catalog)
+
+
 def language() -> str:
     return _catalog.get(_CODE, "en")
 
@@ -57,7 +67,7 @@ def _windows() -> str | None:
     """WSL often has no language of its own; the person's Windows does."""
     try:
         done = subprocess.run(["reg.exe", "query", r"HKCU\Control Panel\International", "/v", "LocaleName"],
-                              capture_output=True, timeout=3, check=False, cwd="/mnt/c")  # fmt: skip
+                              capture_output=True, stdin=subprocess.DEVNULL, timeout=3, check=False, cwd="/mnt/c")  # fmt: skip
     except (OSError, subprocess.SubprocessError):
         return None
     m = re.search(rb"LocaleName\s+REG_SZ\s+([\w-]+)", done.stdout)

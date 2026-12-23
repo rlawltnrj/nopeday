@@ -1,5 +1,7 @@
 #!/bin/bash
 # Does `nopeday fix` really fix? Old versions of several kinds, a yes to every question, and another look.
+# With "screen" as a second word somebody does it with the keys on the screen in the terminal (screen.py), with "window" in the window
+# (window.py), and sudo wants a password.
 # Only for a container that is thrown away, because it installs things and updates them:
 #   docker run --rm -v "$PWD":/src:ro ubuntu:24.04 bash /src/eval/fix.sh system
 #   docker run --rm -v "$PWD":/src:ro ubuntu:24.04 bash /src/eval/fix.sh conda
@@ -9,7 +11,7 @@
 set -e
 export DEBIAN_FRONTEND=noninteractive UV_NO_PROGRESS=1
 apt-get update -qq && apt-get install -qq -y curl git ca-certificates sudo xz-utils libbrotli1=1.1.0-2build2 --allow-downgrades >/dev/null 2>&1
-useradd -m shop && echo 'shop ALL=(ALL) NOPASSWD: ALL' > /etc/sudoers.d/shop
+useradd -m shop && echo 'shop ALL=(ALL) NOPASSWD: ALL' > /etc/sudoers.d/shop && echo 'shop:Tr0ub4dor-3' | chpasswd
 cp -r /src /tmp/nopeday && chown -R shop /tmp/nopeday
 cat > /tmp/yes.py <<'P'
 # A person at a terminal who says yes to nopeday and to the programs it starts.
@@ -40,7 +42,12 @@ export PATH="$HOME/.local/bin:$PATH" NOPEDAY_LANG=en
 uv tool install -q /tmp/nopeday
 if [ "$1" = system ]; then
     git clone -q --depth 1 https://github.com/nvm-sh/nvm.git ~/.nvm
-    bash -c '. ~/.nvm/nvm.sh && nvm install 24.13.1 >/dev/null 2>&1'
+    bash -c '. ~/.nvm/nvm.sh && nvm install 24.13.1 >/dev/null 2>&1 && npm install -g --silent semver@7.6.0'
+    if [ "$2" = plain ]; then  # as "nvm install --lts" leaves it, some months later; with the others it is the version itself
+        echo v24.13.1 > ~/.nvm/alias/lts/krypton; echo lts/krypton > ~/.nvm/alias/lts/\*; echo 'lts/*' > ~/.nvm/alias/default
+    fi
+    new_terminal() { bash -c '. ~/.nvm/nvm.sh; echo "$(node -v) $(command -v semver)"'; }
+    [ "$(new_terminal)" = "v24.13.1 $HOME/.nvm/versions/node/v24.13.1/bin/semver" ] || { echo "FAILED: no Node.js to begin with"; exit 1; }
     uv python install -q 3.12.3
     uv tool install -q httpie && uv pip install -q --python ~/.local/share/uv/tools/httpie/bin/python urllib3==2.2.1 certifi==2024.2.2
     uv tool install -q pipx && pipx install -q cowsay
@@ -70,12 +77,37 @@ else
 fi
 nopeday fix </dev/null | head -60
 echo "=================== with a yes to everything"
-python3 /tmp/yes.py nopeday fix || true
+if [ "$2" != plain ]; then
+    echo 'shop ALL=(ALL) ALL' | sudo tee /etc/sudoers.d/shop >/dev/null; sudo -k
+fi
+if [ "$2" = screen ]; then
+    yes_to() { uv run -q --no-project --with pyte python /tmp/nopeday/eval/screen.py Tr0ub4dor-3 nopeday tui "$@"; }
+    yes_to
+elif [ "$2" = window ]; then
+    mkdir ~/browser; printf '#!/bin/sh\nexec python3 /tmp/nopeday/eval/window.py Tr0ub4dor-3 /tmp/window.log "$@"\n' > ~/browser/google-chrome; chmod +x ~/browser/google-chrome
+    yes_to() {
+        code=0; DISPLAY=:0 PATH="$HOME/browser:$PATH" python3 -c 'import os, pty, sys; sys.exit(os.waitstatus_to_exitcode(pty.spawn(sys.argv[1:])))' nopeday "$@" </dev/null || code=$?
+        cat /tmp/window.log; tail -n 1 /tmp/window.log | grep -q '^OK' || { echo "FAILED: the window"; exit 1; }
+        case $code in 0|10|12|13) echo "nopeday ended with $code";; *) echo "FAILED: nopeday ended with $code"; exit 1;; esac
+    }
+    yes_to
+else
+    yes_to() { python3 /tmp/yes.py nopeday fix --plain "$@" || true; }
+    yes_to
+fi
+if [ "$1" = system ]; then
+    if [ "$2" = plain ]; then  # the others have looked again by themselves, and have offered to change what new terminals use
+        case "$(new_terminal)" in "v24.13.1 "*/semver) ;; *) echo "FAILED: new terminals changed before that was known to be safe"; exit 1;; esac
+        echo "=================== once more"; yes_to
+    fi
+    echo "a new terminal finds: $(new_terminal)"
+    case "$(new_terminal)" in v24.13.1*|" "*|*" ") echo "FAILED: it does not use the new Node.js, or lost a program"; exit 1;; esac
+fi
 if [ "$1" = hostile ]; then
-    python3 /tmp/yes.py nopeday fix --path ~/Downloads/shop || true
+    if [ "$2" = screen ]; then yes_to --path ~/Downloads/shop; elif [ "$2" = window ]; then yes_to gui --path ~/Downloads/shop; else yes_to --path ~/Downloads/shop; fi
     [ -e /tmp/TRAP ] && { echo "FAILED: these ran:"; cat /tmp/TRAP; exit 1; }
     echo "nothing out of the downloaded folders ran"
 fi
 U
 command -v python3 >/dev/null || apt-get install -qq -y python3 >/dev/null 2>&1
-exec sudo -iu shop bash /tmp/user.sh "$1"
+exec sudo -iu shop bash /tmp/user.sh "$1" "${2:-plain}"

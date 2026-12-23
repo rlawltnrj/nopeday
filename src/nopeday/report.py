@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import textwrap
 
-from . import judge, updates
+from . import judge, remote, updates
 from .fix import can_run
 from .lang import N, t, visible
 from .packages import Copy
@@ -194,7 +194,7 @@ def _package(items: list[Hit]) -> None:
     elif f.state == "unknown":
         say(f.why, "    ")
     elif items[0].tier == "urgent":
-        say(t("no fix yet; look for a stopgap with: {command}", command=f"nopeday check {items[0].ids[0]}"), "    ")
+        say(t("no fix yet; look for a stopgap with: {command}", command=f"nopeday check {items[0].ids[0]}{remote.option()}"), "    ")
     unfixed = [h.ids[0] for h in items if h.finding.state == "vulnerable" and not h.finding.fix]
     if f.fix and unfixed:
         say(t("no fixed version yet for {names}", names=_few(list(dict.fromkeys(unfixed)))), "    ")
@@ -361,7 +361,7 @@ def show_first(result: Scan, hits: list[Hit], new_only: bool, limit: int = 5) ->
         say("  " + t("... and {count} more; use --all", count=len(gaps) - len(few)))
     say()
     if todo or any(more):
-        say(t("Everything in detail: {command}", command="nopeday scan --all"))
+        say(t("Everything in detail: {command}", command="nopeday scan --all" + remote.option()))
     if any(can_run(s.update, s.root) for s in todo):
         say(t("Update one after the other, with a question before each: {command}", command="nopeday fix"))
     show_hidden(result)

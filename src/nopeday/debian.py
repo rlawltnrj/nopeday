@@ -20,7 +20,7 @@ class DebianTracker(Tracker):
 
     @classmethod
     def load(cls, client: Client, codename: str) -> DebianTracker:
-        raw = client.get(URL, ttl=6 * 3600, timeout=90)
+        raw = client.get(URL, timeout=90)
         if not isinstance(raw, dict):
             raise SourceError("Debian's security tracker sent something unexpected")
         packages: dict[str, Any] = {}

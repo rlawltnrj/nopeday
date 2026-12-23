@@ -7,6 +7,7 @@ import json
 import os
 import re
 import tarfile
+import time
 import zipfile
 from pathlib import Path
 
@@ -191,11 +192,107 @@ def test_an_old_archive_is_used_and_said(tmp_path):
     old = path.stat().st_mtime - 10 * 86400
     os.utime(path, (old, old))
     client.archives = {}
-    assert "10 days ago" in archive.prepare(client, "npm")[1]
+    assert time.strftime("list of %Y-%m-%d %H:%M was used", time.localtime(old)) in archive.prepare(client, "npm")[1] and client.outdated == {"npm": old}
     path.unlink()
     with pytest.raises(SourceError):
         archive.prepare(client, "npm")
-    assert [p.name for p in client.cache.glob("*.part")] == []
+    assert [p.name for p in client.cache.glob("*.part*")] == []
+
+
+def known(client, *names):
+    """What the database says after it was brought up to date, as if two hours had passed."""
+    path = client.cache / "osv-npm.sqlite"
+    if path.exists():
+        os.utime(path, (time.time() - 7200,) * 2)
+    client.log.clear()
+    path, warning = archive.prepare(client, "npm")
+    found = archive.look_up(path, names)
+    return {n: sorted((e["id"], e["affected"][0]["ranges"][0]["events"][-1].get("fixed")) for e in found.get(n, [])) for n in names}, warning
+
+
+def test_what_is_new_today_is_known_today():
+    def entry(ident, name, fixed, **more):
+        return osv(ident, "npm", name, [{"introduced": "0"}, {"fixed": fixed}], modified="2030-01-01T00:00:00.120Z", **more)
+
+    first = [entry("GHSA-1", "demo", "1.1"), entry("GHSA-2", "demo", "1.2"), entry("GHSA-3", "other", "1.3"), entry("GHSA-4", "other", "1.4")]
+    client = Fake({}, {"npm": zipped(*first)})
+    assert known(client, "demo", "other") == ({"demo": [("GHSA-1", "1.1"), ("GHSA-2", "1.2")], "other": [("GHSA-3", "1.3"), ("GHSA-4", "1.4")]}, "")
+    assert known(client, "demo")[0] and len(client.log) == 1  # nothing has changed: only the list was read
+    archive.prepare(client, "npm")
+    assert len(client.log) == 1  # and within an hour not even that
+    client.changes["npm"] = {
+        "MAL-5": entry("MAL-5", "fresh", "9"), "GHSA-1": entry("GHSA-1", "demo", "1.1.5") | {"modified": "2030-01-02T00:00:00Z"},
+        "GHSA-2": None, "GHSA-3": entry("GHSA-3", "other", "1.3", withdrawn="2030-01-02T00:00:00Z") | {"modified": "2030-01-02T00:00:00Z"},
+        "GHSA-4": entry("GHSA-4", "other", "1.4") | {"modified": "2030-01-01T00:00:00.12Z"}, "../npm/x": b"{}"}  # fmt: skip
+    found, warning = known(client, "demo", "other", "fresh")
+    assert found == {"demo": [("GHSA-1", "1.1.5")], "other": [("GHSA-4", "1.4")], "fresh": [("MAL-5", "9")]}
+    assert sorted(u.split("/npm/")[1] for u in client.log) == ["GHSA-1.json", "GHSA-3.json", "MAL-5.json", "modified_id.csv"]  # all that changed, and no more
+    assert "1 new or changed entries for npm" in warning  # a name that is none is not fetched, and that is said
+    del client.changes["npm"]["../npm/x"]
+    assert known(client, "demo", "other", "fresh") == (found, "") and len(client.log) == 1
+    assert not list(client.cache.glob("*part*"))
+
+
+def test_changes_that_cannot_be_read_come_next_time():
+    client = Fake({}, {"npm": zipped(osv("GHSA-1", "npm", "demo", [{"introduced": "0"}, {"fixed": "1"}]))})
+    known(client, "demo")
+    fresh = osv("MAL-5", "npm", "fresh", [{"introduced": "0"}, {"fixed": "9"}])
+    client.changes["npm"] = {"MAL-5": SourceError("down"), "MAL-6": fresh | {"id": "MAL-6"}, "MAL-7": b"{", "MAL-8": fresh}  # the last one is somebody else's
+    found, warning = known(client, "demo", "fresh")
+    assert found == {"demo": [("GHSA-1", "1")], "fresh": [("MAL-6", "9")]} and "1 new or changed entries" in warning
+    client.changes["npm"]["MAL-5"] = fresh
+    client.log.clear()
+    archive.prepare(client, "npm")  # at once, not in an hour
+    assert [u.split("/npm/")[1] for u in client.log] == ["modified_id.csv", "MAL-5.json"]
+    assert known(client, "fresh") == ({"fresh": [("MAL-5", "9"), ("MAL-6", "9")]}, "")
+    client.changes["npm"] = {f"MAL-{n}": SourceError("down") for n in range(10, 410)}
+    assert "400 new" in known(client, "fresh")[1] and len(client.log) < 100  # it does not wait for each one
+
+
+def test_github_fills_what_an_old_list_lacks(tmp_path):
+    (tmp_path / "node_modules/demo").mkdir(parents=True)
+    (tmp_path / "node_modules/demo/package.json").write_text('{"name": "demo", "version": "1.0.0"}')
+    client, archives = Fake({}), {"npm": zipped(osv(CVE, "npm", "demo", [{"introduced": "0"}]))}
+    client.archives = archives
+
+    def asked():
+        client.log.clear()
+        result = scan.scan(client, box(tmp_path), 30)
+        return result.oldest, next(u for u in client.log if "api.github.com/advisories" in u)
+
+    def since(days):
+        return str(dt.datetime.now(dt.UTC).date() - dt.timedelta(days=days))
+
+    oldest, url = asked()
+    assert oldest == float("inf") and since(4) in url
+    path = client.cache / "osv-npm.sqlite"
+    old = path.stat().st_mtime - 10 * 86400
+    os.utime(path, (old, old))
+    client.archives = {}
+    oldest, url = asked()
+    assert oldest == old and since(15) in url
+    client.archives = archives
+    assert asked()[0] == float("inf")
+
+
+def test_a_list_that_cannot_be_true_removes_nothing(monkeypatch):
+    many = [osv(f"GHSA-{n}", "npm", "demo", [{"introduced": "0"}, {"fixed": str(n)}]) for n in range(200)]
+    client = Fake({}, {"npm": zipped(*many)})
+    assert len(known(client, "demo")[0]["demo"]) == 200
+    client.changes["npm"] = {f"GHSA-{n}": None for n in range(100)}
+    found, warning = known(client, "demo")
+    assert len(found["demo"]) == 200 and "does not fit" in warning
+    monkeypatch.setattr(Fake, "osv", lambda self, ecosystem, file: b"")
+    assert len(known(client, "demo")[0]["demo"]) == 200 and "no list of changes" in known(client, "demo")[1]
+
+
+def test_many_changes_are_one_download(monkeypatch):
+    monkeypatch.setattr(archive, "MANY", 5)
+    client = Fake({}, {"npm": zipped(osv("GHSA-1", "npm", "demo", [{"introduced": "0"}, {"fixed": "1"}]))})
+    known(client, "demo")
+    client.archives["npm"] = zipped(*(osv(f"GHSA-{n}", "npm", "demo", [{"introduced": "0"}, {"fixed": str(n)}]) for n in range(1, 9)))
+    found, warning = known(client, "demo")
+    assert len(found["demo"]) == 8 and not warning and [u.split("/npm/")[1] for u in client.log] == ["modified_id.csv", "all.zip", "modified_id.csv"]
 
 
 def test_cvss_scores():

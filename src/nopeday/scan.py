@@ -12,6 +12,7 @@ import datetime as dt
 import json
 import os
 import re
+import time
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
@@ -82,6 +83,7 @@ class Scan:
     gaps: list[str] = field(default_factory=list)  # what a source or an error kept from being checked this time
     odd: dict[str, list[str]] = field(default_factory=dict)  # kind of error -> the entries that caused it
     lasting: list[str] = field(default_factory=list)  # what cannot be checked here, today or tomorrow
+    oldest: float = float("inf")  # time of the oldest list that had to be used although it could not be brought up to date
     searched: bool = True  # False: the search of the disk ran out of time
     blind: set[str] = field(default_factory=set)  # each thing behind the gaps, whose texts only name the first few
     notes: list[str] = field(default_factory=list)  # what else to do, or to know
@@ -451,7 +453,8 @@ def _wsl_kernel(client: Client, m: judge.Machine, scan: Scan) -> None:
     mine = re.match(r"\d+(?:\.\d+)+", m.kernel)
     if latest and mine and tuple(map(int, latest[1].split("."))) > tuple(map(int, mine[0].split("."))):
         scan.notes.append(t("the WSL kernel {old} is older than the newest release {new}: in Windows, run "
-                            "wsl --update, then wsl --shutdown", old=mine[0], new=latest[1]))  # fmt: skip
+                            "wsl --update, then wsl --shutdown. If Windows says that nothing newer is there, Microsoft has not handed it "
+                            "out yet: try again in a few weeks", old=mine[0], new=latest[1]))  # fmt: skip
 
 
 # When each series stops getting security fixes. From python.org, nodejs.org and php.net; a series not listed is newer.
@@ -565,8 +568,10 @@ def scan(
         out.gaps.append(t("the list of exploited vulnerabilities could not be read: {error}", error=exc))
     read = _stage(out, _known, client, machines, kev, out) or {}
     needed = {e for x in machines for e, _ in x.inventory.copies} & archive.FILES.keys()
-    # The archives are at most a few days old. Without them, the new advisories of the whole period count.
-    first = since if needed - read.keys() else max(since, today - dt.timedelta(days=archive.MAX_AGE // 86400 + 1))
+    out.oldest = min(client.outdated.values(), default=out.oldest)
+    # GitHub's advisories take some hours to reach the archives. For what those lack, they count from further back.
+    behind = 0 if out.oldest == float("inf") else int(max(0, time.time() - out.oldest) // 86400) + 1
+    first = since if needed - read.keys() else max(since, today - dt.timedelta(days=4 + behind))
     _stage(out, _new_advisories, client, machines, first, today, kev, out)
     _stage(out, _new_records, client, machines, today, kev, out)
     _stage(out, _wordpress_core, client, machines, out)
@@ -609,6 +614,30 @@ def scan(
 # --- what was already reported -----------------------------------------------------------------------
 
 
+def lately(present: set[str], now: float, keep: bool = True) -> set[str]:
+    """Which of these were first seen here within the last day, for the screen. On the very first look nothing is new."""
+    path, day = state_file().with_name("first-seen.json"), 86400
+    try:
+        first = {str(k): float(v) for k, v in json.loads(path.read_text()).items()}
+        begin = now
+    except (OSError, ValueError, TypeError, AttributeError):
+        first, begin = {}, now - day
+    # What is missing may only be out of sight: a source was down, or only one folder was looked at.
+    first = {k: v for k, v in first.items() if k in present or now - v < 365 * day} | dict.fromkeys(present - first.keys(), begin)
+    if keep:
+        with contextlib.suppress(OSError):
+            _write(path, json.dumps(first))
+    return {k for k in present if 0 <= now - first[k] < day}
+
+
+def _write(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    part = path.with_suffix(".part")
+    part.write_text(text)
+    part.chmod(0o600)
+    part.replace(path)
+
+
 def state_file() -> Path:
     return Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state") / "nopeday" / "seen.json"
 
@@ -628,9 +657,5 @@ def only_new(hits: list[Hit], complete: bool, path: Path | None = None) -> list[
     new = [h for h in hits if keys[id(h)] - seen]
     current = {h.key for h in hits}
     kept = seen if not complete else {k for k in seen if k.removesuffix("|urgent") in current}
-    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    part = path.with_suffix(".part")
-    part.write_text(json.dumps(sorted(kept.union(*keys.values()))))
-    part.chmod(0o600)
-    part.replace(path)
+    _write(path, json.dumps(sorted(kept.union(*keys.values()))))
     return new

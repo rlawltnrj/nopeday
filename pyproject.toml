@@ -4,12 +4,12 @@ build-backend = "hatchling.build"
 
 [project]
 name = "nopeday"
-version = "0.2.0"
+version = "0.3.0"
 description = "Which known vulnerabilities concern this computer, and what to do until the patch is in"
 readme = "README.md"
 requires-python = ">=3.11"
 license = "Apache-2.0"
-dependencies = ["packaging>=23.0"]
+dependencies = ["packaging>=23.0", "textual>=8.0"]
 keywords = ["security", "vulnerability", "cve", "scanner", "mitigation", "wordpress", "docker"]
 classifiers = [
   "Development Status :: 4 - Beta",

@@ -9,6 +9,7 @@ import fnmatch
 import functools
 import gzip
 import ipaddress
+import json
 import os
 import re
 import subprocess
@@ -23,6 +24,7 @@ from urllib.parse import unquote
 from . import packages
 from .packages import Copy
 from .record import norm
+from .remote import asks
 
 DEFAULT_ROOTS = ("/home", "/root", "/opt", "/srv", "/var/www", "/usr/local", "/usr/lib/node_modules")
 MANY_PACKAGES = re.compile(r"-(?:headers|libc-dev|tools|doc|source|buildinfo)\b|^linux-(?:headers|libc-dev|tools)")
@@ -30,11 +32,21 @@ MANY_PACKAGES = re.compile(r"-(?:headers|libc-dev|tools|doc|source|buildinfo)\b|
 
 def run(*args: str) -> str | None:
     try:
-        done = subprocess.run(args, capture_output=True, text=True, errors="replace", timeout=30, check=False,
+        done = subprocess.run(args, capture_output=True, stdin=subprocess.DEVNULL, text=True, errors="replace", timeout=30, check=False,
                               env={**os.environ, "LC_ALL": "C"})  # fmt: skip
     except (OSError, subprocess.SubprocessError):
         return None
     return done.stdout if done.returncode == 0 else None
+
+
+def pro(status: Path = Path("/var/lib/ubuntu-advantage/status.json")) -> bool:
+    """Does this Ubuntu get the updates of Ubuntu Pro? Not known counts as no: then they are announced as such."""
+    try:
+        known = json.loads(status.read_text(encoding="utf-8"))
+        services = known.get("services") if known.get("attached") else None
+        return any(str(s.get("name")).startswith("esm-") and s.get("status") == "enabled" for s in services or [])
+    except (OSError, ValueError, AttributeError, TypeError):
+        return False
 
 
 # --- processes -------------------------------------------------------------------------------------
@@ -287,7 +299,7 @@ def _find(unit: str, deadline: float, depth: int | None = None) -> tuple[list[st
         command += (["-o"] if n else []) + ["-path", wanted]
     command += ["-o", "-type", "l", ")", "-print0"]
     try:
-        done = subprocess.run(command, capture_output=True, timeout=max(0.1, deadline - time.monotonic()),
+        done = subprocess.run(command, capture_output=True, stdin=subprocess.DEVNULL, timeout=max(0.1, deadline - time.monotonic()),
                               check=False, env={**os.environ, "LC_ALL": "C"})  # fmt: skip
     except (OSError, subprocess.SubprocessError):
         return [], [], [], False
@@ -425,6 +437,7 @@ def _add(found: Inventory, path: str) -> None:
         found.add(Copy("pypi", name, path, env[1] if env else folder, m[2]))
 
 
+@asks
 def only_for_development(copy: Copy) -> bool:
     """npm records which packages only build or test the project; the finished program never loads them."""
     if copy.ecosystem != "npm":
@@ -499,6 +512,7 @@ def apk_installed(database: str) -> dict[str, list[Installed]]:
     return dict(out)
 
 
+@asks
 def foreign_updates(distribution: str) -> list[tuple[str, str, str]]:
     """(package, installed, available) for waiting updates that come from archives other than the distribution's."""
     text = run("apt", "list", "--upgradable") or ""
@@ -520,6 +534,7 @@ def foreign_updates(distribution: str) -> list[tuple[str, str, str]]:
     return out
 
 
+@asks
 def end_of_support(system: tuple[str, str] | None, folder: str = "/usr/share/distro-info") -> dt.date | None:
     """The last day of regular security updates, from the list the distribution installs itself."""
     if not system:
@@ -532,6 +547,7 @@ def end_of_support(system: tuple[str, str] | None, folder: str = "/usr/share/dis
         return None
 
 
+@asks
 def automatic_updates() -> bool | None:
     text = run("apt-config", "dump", "APT::Periodic::Unattended-Upgrade")
     if text is None:
@@ -540,6 +556,7 @@ def automatic_updates() -> bool | None:
     return bool(setting and int(setting[1]))
 
 
+@asks
 def reboot_needed() -> bool:
     return os.path.exists("/var/run/reboot-required")
 
@@ -560,6 +577,7 @@ def upgrades() -> dict[str, list[tuple[float, str, str]]]:
     return out
 
 
+@asks
 def changed_at(binary: str) -> float | None:
     """When the package was last installed or upgraded."""
     for name in (binary, binary.split(":")[0]):
@@ -570,10 +588,12 @@ def changed_at(binary: str) -> float | None:
     return None
 
 
+@asks
 def libraries(binaries: list[str]) -> set[str]:
     return {f for f in programs(binaries) if ".so" in os.path.basename(f)}
 
 
+@asks
 def owned(path: str) -> bool:
     """Does the package manager know this program? Older Debian packages register /usr/bin/tar as /bin/tar."""
     for p in {path, os.path.realpath(path)}:
@@ -583,6 +603,7 @@ def owned(path: str) -> bool:
     return False
 
 
+@asks
 def programs(binaries: list[str]) -> set[str]:
     """Executables and shared libraries of packages."""
     out = set()

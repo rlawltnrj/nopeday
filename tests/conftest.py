@@ -1,8 +1,10 @@
+import io
 import json
+import zipfile
 
 import pytest
 
-from nopeday import lang, machine
+from nopeday import lang, machine, window
 from nopeday.net import Client, SourceError
 
 
@@ -13,13 +15,30 @@ class Fake(Client):
         super().__init__()
         self.pages = pages
         self.archives = archives or {}
+        self.changes = {}  # ecosystem -> {ID: its new record, or None: gone, or an exception}, since the archive was made
 
     def fetch(self, url, ttl=0, timeout=None):
         self.log.append(url)
+        if "/osv-vulnerabilities/" in url:
+            return self.osv(*url.split("/osv-vulnerabilities/")[1].split("/"))
         page = next((v for k, v in self.pages.items() if k in url), None)
         if isinstance(page, Exception):
             raise page
         return page if isinstance(page, bytes) or page is None else json.dumps(page).encode()
+
+    def osv(self, ecosystem, file):
+        changes = self.changes.get(ecosystem, {})
+        if file != "modified_id.csv":
+            record = changes.get(file.removesuffix(".json"))
+            if isinstance(record, Exception):
+                raise record
+            return record if isinstance(record, bytes) or record is None else json.dumps(record).encode()
+        if ecosystem not in self.archives:
+            raise SourceError("no list in this test")
+        with zipfile.ZipFile(io.BytesIO(self.archives[ecosystem])) as z:
+            times = {n.removesuffix(".json"): json.loads(z.read(n)).get("modified", "") for n in z.namelist() if n != "broken.json"}
+        times |= {i: r.get("modified", "2030-01-02T00:00:00Z") if isinstance(r, dict) else "2030-01-02T00:00:00Z" for i, r in changes.items()}
+        return "".join(f"{when},{i}\n" for i, when in times.items() if not (i in changes and changes[i] is None)).encode()
 
     def download(self, url, target, limit, timeout=60):
         self.log.append(url)
@@ -39,3 +58,4 @@ def quiet_machine(monkeypatch, tmp_path_factory):
     monkeypatch.setattr(machine, "automatic_updates", lambda: True)
     monkeypatch.setattr(machine, "reboot_needed", lambda: False)
     monkeypatch.setattr(machine, "end_of_support", lambda system: None)
+    monkeypatch.setattr(window, "browser", lambda: None)  # no test opens a real window on somebody's desktop

@@ -2,17 +2,19 @@
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import datetime as dt
 import functools
 import os
 import re
-import shlex
 import shutil
+from collections import defaultdict
 from collections.abc import Collection
 from dataclasses import dataclass, field
+from pathlib import Path
 
-from . import fresh, machine, trackers, updates
+from . import fresh, machine, remote, trackers, updates
 from .lang import t
 from .machine import Installed, Inventory, Process, is_local
 from .packages import Copy
@@ -66,6 +68,7 @@ class Machine:
     image: str = ""  # set when this is a container image and not the machine itself
     in_use: bool = False  # a container of this image is running
     exposed: bool = False  # and it publishes a port to the network
+    pro: bool = False  # Ubuntu Pro is active, so its updates come like all others
     known_users: dict[tuple[str, str], tuple[bool | None, list[Process]]] = field(default_factory=dict)
 
     @property
@@ -132,12 +135,44 @@ def _under(path: str | None, root: str) -> bool:
     return bool(path) and (path == root or str(path).startswith(root.rstrip("/") + "/"))
 
 
-@functools.lru_cache(100_000)
 def _real(path: str) -> str:
+    server = remote.now()
+    return server.real.get(path, path) if server else _really(path)
+
+
+@functools.lru_cache(100_000)
+def _really(path: str) -> str:
     try:
         return os.path.realpath(path)
     except (OSError, ValueError):
         return path
+
+
+def read(roots: list[str], budget: float) -> Machine:
+    """What is installed and running here, before it is compared with anything."""
+    m = _read(roots, budget)
+    if remote.now():  # it could list a copy under the name of another package
+        found = m.inventory.copies
+        m.inventory.copies = defaultdict(list)
+        for copy in (c for group in found.values() for c in group):
+            m.inventory.add(copy)
+    return m
+
+
+@remote.asks
+def _read(roots: list[str], budget: float) -> Machine:
+    system = machine.system()
+    m = Machine(machine.inventory(roots, budget), machine.processes(), machine.installed(debian=bool(system) and system[0] == "debian"), system,
+                os.uname().release, upgrades=machine.upgrades(), pro=machine.pro())  # fmt: skip
+    if m.packages is None and system and system[0] == "alpine":
+        with contextlib.suppress(OSError):
+            m.packages = machine.apk_installed(Path("/lib/apk/db/installed").read_text())
+    return m
+
+
+@remote.asks
+def real_places(paths: set[str]) -> dict[str, str]:
+    return {p: real for p in paths if (real := _really(p)) != p}
 
 
 def users_of(copy: Copy, procs: list[Process], web: Collection[str] = ()) -> tuple[bool | None, list[Process]]:
@@ -402,8 +437,8 @@ def package_users(entry: Installed, procs: list[Process]) -> tuple[bool | None, 
     return (True if hits else None if unsure else False), hits
 
 
-def _state(entry: Installed, status: Status | None, tracker: Tracker | None, f: Finding) -> bool:
-    """Fill in state, reason and fix. False: there is nothing more to find out about this package."""
+def _state(entry: Installed, status: Status | None, tracker: Tracker | None, f: Finding, pro: bool) -> bool:
+    """Fill in state, reason and fix. pro: Ubuntu Pro is active. False: there is nothing more to find out about this package."""
     distribution, scheme = (tracker.distribution, tracker.scheme) if tracker else ("Ubuntu", "dpkg")
     if status is None:
         f.why = t("{distribution} has not said anything about this one yet", distribution=distribution)
@@ -434,8 +469,9 @@ def _state(entry: Installed, status: Status | None, tracker: Tracker | None, f: 
         return True
     f.state, f.why, f.target = "vulnerable", t("fixed in {version}", version=status.version), status.version
     command = "apk upgrade " if scheme == "apk" else "sudo apt update && sudo apt install --only-upgrade "
-    f.fix = command + " ".join(map(shlex.quote, entry.binaries))
-    if status.pro:
+    names = [b for b in entry.binaries if re.fullmatch(r"[A-Za-z0-9]([\w+.:-]*[\w+.])?", b)]  # "-o..." would be an option, and "x-" tells apt to remove x
+    f.fix = command + " ".join(names) if names else "apk update && apk upgrade" if scheme == "apk" else "sudo apt update && sudo apt upgrade"
+    if status.pro and not pro:
         f.pro = True
         f.why += " " + t("(only with Ubuntu Pro)")
         f.fix = f"sudo pro attach && {f.fix}\n" + t("(Ubuntu Pro is free for personal use)")
@@ -456,7 +492,7 @@ def judge_package(entry: Installed, status: Status | None, m: Machine, usage: bo
     names = names if len(names) < 90 else names[:87] + "..."
     f = Finding(entry.source, t("system package ({names})", names=names), entry.version, "unknown", kind="system")
     f.image = m.image
-    if not _state(entry, status, m.tracker, f) or not usage and not m.image:
+    if not _state(entry, status, m.tracker, f, m.pro) or not usage and not m.image:
         return f
     if m.image:
         if f.state == "vulnerable":
@@ -477,8 +513,9 @@ def judge_package(entry: Installed, status: Status | None, m: Machine, usage: bo
             and any(p.libraries is None and p.started < since for p in m.procs)
         ):
             f.state = "unknown"
-            f.why += "; " + t("programs of other users that started before the upgrade could not be looked into: "
-                              "restart the computer, or run nopeday with sudo")  # fmt: skip
+            f.why += "; " + (t("programs of other users that started before the upgrade could not be looked into: restart the server, or use a login as root")
+                              if remote.now() else t("programs of other users that started before the upgrade could not be looked into: "
+                                                     "restart the computer, or run nopeday with sudo"))  # fmt: skip
     return f
 
 
@@ -521,6 +558,7 @@ def judge_kernel(record: Record, m: Machine, answers: dict[str, Status]) -> Find
     return f
 
 
+@remote.asks
 def _unmanaged(names: set[str]) -> list[str]:
     """Programs with the affected name that no package manager owns."""
     out = []
@@ -646,8 +684,10 @@ def inventory_gaps(inventory: Inventory, ecosystems: Collection[str] = ()) -> li
         out.append(t("the disk search ran out of time; use --path for one folder, or raise --budget"))
     if inventory.denied:
         names = ", ".join(sorted(inventory.denied, key=len)[:4]) + (", ..." if len(inventory.denied) > 4 else "")
-        out.append(t("{count} folders could not be opened: {names}; "
-                     "with administrator rights (sudo) nopeday can look there", count=len(inventory.denied), names=names))  # fmt: skip
+        count = len(inventory.denied)
+        out.append(t("{count} folders could not be opened: {names}; with a login as root nopeday can look there", count=count, names=names)
+                   if remote.now() else t("{count} folders could not be opened: {names}; with administrator rights (sudo) nopeday can look there",
+                                          count=count, names=names))  # fmt: skip
     kinds = {p: next((k for end, k in _KIND.items() if p.endswith(end)), "") for p in inventory.unread}
     if unread := sorted(p for p, kind in kinds.items() if not ecosystems or not kind or kind in ecosystems):
         out.append(t("{count} files could not be read: {names}", count=len(unread),

@@ -3,31 +3,40 @@ Every known vulnerability of any age, and every known malicious package, from OS
 
 There is one file per ecosystem, the same for everybody. It is turned into a small local database and looked
 up here, so no request ever names a package.
+
+New vulnerabilities appear every day, malicious packages every few minutes. So whenever the database is older than an hour,
+it is compared with OSV's list of all its records and their times, and everything that is new, changed or gone since then is
+fetched: all of it, whether it is installed here or not. Afterwards it is what a new download would be, for a hundredth of it.
 """
 
 from __future__ import annotations
 
 import json
 import os
+import re
+import shutil
 import sqlite3
 import time
 import zipfile
 import zlib
 from collections.abc import Callable, Iterable, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, TypeVar
 
-from .net import Client, SourceError
+from .lang import t
+from .net import OWN, TTL, Client, SourceError
 from .record import RUNTIMES, norm
 
-URL = "https://storage.googleapis.com/osv-vulnerabilities/{}/all.zip"
+BASE = "https://storage.googleapis.com/osv-vulnerabilities/{}/"
+URL, CHANGES, RECORD = BASE + "all.zip", BASE + "modified_id.csv", BASE + "{}.json"
 FILES = {"npm": "npm", "pypi": "PyPI", "composer": "Packagist", "maven": "Maven", "rubygems": "RubyGems",
          "wordpress": "WordPress", "runtime": "Bitnami"}  # fmt: skip
-T = TypeVar("T")
-MAX_AGE = 3 * 86400  # newer vulnerabilities are read from the daily lists
+T, Changes = TypeVar("T"), tuple[list[tuple[str, str]], set[str]]
+MANY = 4000  # changes; beyond that, the whole archive is quicker
 MAX_ZIP = 1_500_000_000
 MAX_ENTRY = 20_000_000
-FORMAT = 3
+FORMAT = 4
 
 
 def _slim(data: dict[str, Any]) -> Iterator[tuple[str, dict[str, Any]]]:
@@ -95,24 +104,40 @@ def _key(ecosystem: str, name: str) -> str:
     return norm({"PyPI": "pypi", "Packagist": "composer"}.get(kind, ""), name)
 
 
+def _moment(text: str) -> str:
+    """One way to write a time: the archive and the list of changes differ in the zeros at the end."""
+    whole, _, part = text.strip().removesuffix("Z").partition(".")
+    return f"{whole}.{part.rstrip('0')}"
+
+
+def _put(db: sqlite3.Connection, ident: str, moment: str, found: Iterable[tuple[str, dict[str, Any]]]) -> None:
+    db.execute("INSERT OR REPLACE INTO records VALUES (?, ?)", (ident, moment))
+    db.executemany("INSERT INTO entries VALUES (?, ?, ?)", ((key, ident, json.dumps(e, separators=(",", ":"))) for key, e in found))
+
+
+def _open(path: Path) -> sqlite3.Connection:
+    db = sqlite3.connect(path)
+    db.execute("PRAGMA journal_mode = OFF")  # nobody uses this file before it is finished
+    return db
+
+
 def _build(source: Path, target: Path) -> None:
-    db = sqlite3.connect(target)
+    db = _open(target)
     try:
-        db.execute("CREATE TABLE entries (package TEXT NOT NULL, data TEXT NOT NULL)")
+        db.execute("CREATE TABLE entries (package TEXT NOT NULL, id TEXT NOT NULL, data TEXT NOT NULL)")
+        db.execute("CREATE TABLE records (id TEXT PRIMARY KEY, modified TEXT NOT NULL) WITHOUT ROWID")
         with zipfile.ZipFile(source) as archive:
-
-            def rows() -> Iterator[tuple[str, str]]:
-                for info in archive.infolist():
-                    if info.file_size > MAX_ENTRY or not info.filename.endswith(".json"):
-                        continue
-                    try:
-                        found = list(_slim(json.loads(archive.read(info))))
-                    except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
-                        continue
-                    yield from ((key, json.dumps(entry, separators=(",", ":"))) for key, entry in found)
-
-            db.executemany("INSERT INTO entries VALUES (?, ?)", rows())
+            for info in archive.infolist():
+                if info.file_size > MAX_ENTRY or not info.filename.endswith(".json"):
+                    continue
+                try:
+                    data = json.loads(archive.read(info))
+                    found = list(_slim(data))
+                except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
+                    continue
+                _put(db, info.filename.removesuffix(".json"), _moment(str(data.get("modified") or "")), found)
         db.execute("CREATE INDEX by_package ON entries (package)")
+        db.execute("CREATE INDEX by_id ON entries (id)")
         db.execute(f"PRAGMA user_version = {FORMAT}")
         db.commit()
     finally:
@@ -130,27 +155,100 @@ def _usable(path: Path) -> bool:
         return False
 
 
+def _changes(client: Client, ecosystem: str, path: Path) -> Changes | None:
+    """What the database has to fetch (ID, time) and to forget. None: so much that it does not pay, or that something is wrong."""
+    raw = client.fetch(CHANGES.format(FILES[ecosystem]), ttl=0, timeout=60) or b""
+    listed = {i: _moment(m) for m, _, i in (row.partition(",") for row in raw.decode("utf-8", "replace").split()) if i}
+    db = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+    try:
+        known = dict(db.execute("SELECT id, modified FROM records"))
+    finally:
+        db.close()
+    if not listed:
+        raise SourceError(f"storage.googleapis.com: {FILES[ecosystem]}: no list of changes")
+    changed, gone = [(i, m) for i, m in listed.items() if known.get(i) != m], known.keys() - listed.keys()
+    return None if len(changed) > MANY or len(gone) > max(50, len(known) // 50) else (changed, gone)
+
+
+def _catch_up(client: Client, ecosystem: str, path: Path, new: Path, changes: Changes) -> int:
+    """Makes the database what a new download would be. Returns how many records could not be read; those come next time."""
+    changed, gone = changes
+    lost: list[str] = []
+
+    def load(item: tuple[str, str]) -> tuple[str, str, bytes] | None:
+        ident, moment = item
+        for _ in range(2 if re.fullmatch(r"\w[\w.-]*", ident, re.ASCII) else 0):
+            if len(lost) > 20:  # it does not answer any more
+                break
+            try:
+                raw = client.fetch(RECORD.format(FILES[ecosystem], ident), ttl=0, timeout=30)
+            except SourceError:
+                continue
+            if raw is not None:
+                return ident, moment, raw
+        lost.append(ident)
+        return None
+
+    with ThreadPoolExecutor(16) as pool:
+        got = [x for x in pool.map(load, changed) if x]
+    shutil.copyfile(path, new)
+    db = _open(new)
+    try:
+        for ident in gone:
+            db.execute("DELETE FROM entries WHERE id = ?", (ident,))
+            db.execute("DELETE FROM records WHERE id = ?", (ident,))
+        for ident, moment, raw in got:
+            try:
+                data = json.loads(raw) if len(raw) <= MAX_ENTRY else {}
+                found = list(_slim(data)) if data["id"] == ident else []
+            except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
+                found = []
+            db.execute("DELETE FROM entries WHERE id = ?", (ident,))
+            _put(db, ident, moment, found)
+        db.commit()
+    finally:
+        db.close()
+    return len(lost)
+
+
 def prepare(client: Client, ecosystem: str) -> tuple[Path, str]:
-    """(database, a warning or ""). An old database is better than none, but it is said."""
+    """(database, a warning or ""). The time of the file is the time of what it knows. An old one is better than none, but it is said."""
     path = client.cache / f"osv-{ecosystem}.sqlite"
     there = path.exists() and _usable(path)
-    age = time.time() - path.stat().st_mtime if there else 0
-    if there and 0 <= age < MAX_AGE:
+    as_of = path.stat().st_mtime if there else 0
+    client.outdated.pop(ecosystem, None)
+    if there and 0 <= time.time() - as_of < TTL:
         return path, ""
     client.cache.mkdir(parents=True, exist_ok=True, mode=0o700)
-    raw, new = (path.with_name(f"{path.name}.{os.getpid()}.{end}") for end in ("zip.part", "part"))
+    raw, new = (path.with_name(f"{path.name}.{OWN}.{end}") for end in ("zip.part", "part"))
+    lost = 0
     try:
-        client.download(URL.format(FILES[ecosystem]), raw, MAX_ZIP)
-        _build(raw, new)
-        new.replace(path)
+        start = time.time()
+        changes = _changes(client, ecosystem, path) if there else None
+        if changes is None:
+            client.download(URL.format(FILES[ecosystem]), raw, MAX_ZIP)
+            _build(raw, new)
+            os.utime(new, (start - TTL, start - TTL))  # what came after it is still missing
+            new.replace(path)
+            there, as_of, start = True, start - TTL, time.time()
+            changes = _changes(client, ecosystem, path)
+            if changes is None:
+                raise SourceError(f"storage.googleapis.com: {FILES[ecosystem]}: the list of changes does not fit the archive")
+        if any(changes):
+            lost = _catch_up(client, ecosystem, path, new, changes)
+            os.utime(new, (as_of, as_of) if lost else (start, start))
+            new.replace(path)
+        else:
+            os.utime(path, (start, start))
     except (SourceError, OSError, zipfile.BadZipFile, zlib.error, EOFError, RuntimeError, sqlite3.Error) as exc:
         if there:
-            return path, f"{exc}; its list from {int(age // 86400)} days ago was used"
+            client.outdated[ecosystem] = as_of
+            return path, t("{error}; the list of {time} was used", error=exc, time=time.strftime("%Y-%m-%d %H:%M", time.localtime(as_of)))
         raise SourceError(str(exc)) from exc
     finally:
         raw.unlink(missing_ok=True)
         new.unlink(missing_ok=True)
-    return path, ""
+    return path, t("{count} new or changed entries for {name} could not be read", count=lost, name=ecosystem) if lost else ""
 
 
 def look_up(path: Path, names: Iterable[str]) -> dict[str, list[dict[str, Any]]]:

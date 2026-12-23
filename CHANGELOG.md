@@ -1,7 +1,39 @@
 # Changelog
 
-## Unreleased
+## 0.3.0 (2026-12-23)
 
+A window for everybody, and your servers.
+
+- `nopeday` and `nopeday fix` at a terminal open a window: what is wrong, why it matters, and a button that updates. "More details" shows
+  IDs, versions, paths, commands and the whole output. Bright, dark or like the computer. It needs Chrome, Edge, Chromium, Brave or Vivaldi, inside
+  WSL those of Windows, and only this window can use it (see SECURITY.md).
+- `nopeday tui` is the same inside the terminal, for the mouse or the arrow keys. `nopeday` goes there by itself where no window can open.
+  What is printed as before: `nopeday cli` or `nopeday scan`, and `nopeday cli fix`. Without a terminal nothing changes.
+- "Update all" shows every command and asks once; it stops and asks if one does not end well, and looks again at the end. Single updates can be
+  left out. As text, every update is still asked for by itself.
+- What is new since yesterday is marked, the holes are drawn as a bar, and a program or a CVE number can be found.
+- `nopeday history` shows what was updated with nopeday. It is kept on this computer only.
+- nopeday says when there is a newer version of itself, and `nopeday self-update` installs it after a yes. For that it asks GitHub once a day.
+- The report, looking every day, the language and the servers can be chosen without typing a command.
+- The lists are brought up to date whenever they are older than an hour. Before, OSV's were up to three days old, so a malicious package from
+  today was only known later. Only what has changed is fetched: a few MB instead of 350 every three days. The first scan with this version downloads
+  everything once more.
+- `--server` looks at a server over ssh: only reading, nothing is installed there, and the comparing is done here. `nopeday server`
+  keeps the list for the window.
+- `nopeday fix` says "done" only if nothing is left there, also nothing undecided, and an update is not called finished if a list of packages could
+  not be downloaded.
+- Images are not read if the copy that Docker makes of them could fill the disk.
+- A folder whose name looks like an option (`--registry=...`) does not get into a command.
+- `nopeday fix` checks a Python or conda environment before and after an update: packages that do not fit together any more, that are
+  missing, or that are there in two versions, and names the command that puts back what is missing.
+- Updates that only Ubuntu Pro gets are not promised to those without it, and are not at the top of the list for them.
+- Fixed: `nopeday fix` said "done" about an update that had ended with an error.
+- Fixed: after the update of a Node.js from nvm, new terminals could find no Node.js at all (nvm looks up again what its default `lts/*` is, and
+  that can be a version that is not there), and programs of `npm install -g` stayed behind. Now these programs come along, and new terminals
+  change to the new version only after a second look has found all of them there. If 0.2.0 did this to you: `nvm alias default 24`, and in a
+  new terminal `nvm reinstall-packages` with the old version.
+- The report for the browser names fonts for Korean, Japanese and Chinese.
+- New dependency: `textual`. Without it, or in a terminal that cannot show a screen, everything is printed.
 - `nopeday --lang ko --help` shows the overview, like `nopeday --help`, instead of the help of `scan`.
 
 ## 0.2.0 (2026-12-23)

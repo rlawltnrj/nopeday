@@ -9,6 +9,7 @@ from __future__ import annotations
 import dataclasses
 import fnmatch
 import glob
+import hashlib
 import json
 import os
 import posixpath
@@ -23,11 +24,12 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import IO, Any
 
-from . import fresh, judge, machine, packages, updates
+from . import fresh, judge, machine, packages, remote, updates
 from .lang import t
 from .machine import Installed, Inventory
-from .net import Client
+from .net import OWN, Client
 from .packages import Copy
+from .remote import asks
 from .trackers import SUPPORTED
 
 FORMAT = 6
@@ -44,6 +46,9 @@ WANTED = re.compile("|".join(fnmatch.translate(p) for p in (
 )))  # fmt: skip
 
 
+_IDENT = re.compile(r"[0-9a-f]{12,64}")
+
+
 class ImageError(Exception):
     pass
 
@@ -56,13 +61,14 @@ class Image:
     exposed: bool = False
 
 
+@asks
 def programs() -> list[str]:
     return [p for p in ("docker", "podman") if shutil.which(p)]
 
 
 def _run(*args: str) -> str:
     try:
-        done = subprocess.run(args, capture_output=True, text=True, timeout=60, check=False)
+        done = subprocess.run(args, capture_output=True, stdin=subprocess.DEVNULL, text=True, timeout=60, check=False)
     except (OSError, subprocess.SubprocessError) as exc:
         raise ImageError(type(exc).__name__) from exc
     if done.returncode:
@@ -78,6 +84,7 @@ def _exposed(ports: Any, mode: str) -> bool:
     return any(not str(b.get("HostIp") or "0.0.0.0").startswith(("127.", "::1")) for b in bindings)  # noqa: S104
 
 
+@asks
 def listed(tool: str, every: bool) -> list[Image]:
     """Images of running containers first, then, if asked, every other image that has a name."""
     found: dict[str, Image] = {}
@@ -96,7 +103,7 @@ def listed(tool: str, every: bool) -> list[Image]:
             ident = ident.removeprefix("sha256:")
             if "<none>" not in name:
                 found.setdefault(ident, Image(ident, name))
-    return [i for i in found.values() if re.fullmatch(r"[0-9a-f]{12,64}", i.ident)]
+    return [i for i in found.values() if _IDENT.fullmatch(i.ident)]
 
 
 # --- the stream --------------------------------------------------------------------------------------
@@ -307,7 +314,7 @@ def _contents(files: dict[str, Path], work: Path) -> dict[str, Any]:
 
 
 def _save(tool: str, image: Image, store: Path, extra: set[str]) -> _Files:
-    with subprocess.Popen([tool, "image", "save", image.ident], stdout=subprocess.PIPE,
+    with subprocess.Popen([tool, "image", "save", image.ident], stdout=subprocess.PIPE, stdin=subprocess.DEVNULL,
                           stderr=subprocess.DEVNULL) as process:  # fmt: skip
         try:
             return _unpack(process.stdout, store, extra)  # type: ignore[arg-type]
@@ -328,7 +335,12 @@ def _save(tool: str, image: Image, store: Path, extra: set[str]) -> _Files:
 
 def _load(client: Client, tool: str, image: Image) -> dict[str, Any]:
     """An image never changes under its ID, so it is read once."""
-    kept = client.cache / f"image-{image.ident}.json"
+    if not _IDENT.fullmatch(image.ident):
+        raise ImageError("?")
+    # What a server says about an image is only good for that server.
+    server = remote.now()
+    whose = "-" + hashlib.sha256(server.target.typed().encode()).hexdigest()[:16] if server else ""
+    kept = client.cache / f"image-{image.ident}{whose}.json"
     try:
         data = json.loads(kept.read_text())
         if data.get("format") == FORMAT:
@@ -336,7 +348,35 @@ def _load(client: Client, tool: str, image: Image) -> dict[str, Any]:
             return data
     except (OSError, ValueError, AttributeError):
         pass
-    with tempfile.TemporaryDirectory(prefix="nopeday-") as name:
+    data = unpacked(tool, image, bool(server))
+    client.keep(kept, json.dumps(data).encode())
+    return data
+
+
+def _room(tool: str, image: Image, sure: bool) -> None:
+    """Docker and podman write the whole image to the disk before they hand it out. A small server may have no room for that.
+    sure: its disk has to be here. That of Docker Desktop is where it cannot be seen."""
+    where = "{{.DockerRootDir}}" if tool == "docker" else "{{.Store.GraphRoot}}"
+    try:
+        size = int(_run(tool, "image", "inspect", "--format", "{{.Size}}", image.ident))
+        own, room = _run(tool, "info", "--format", where).strip(), []
+        for place in (own, tempfile.gettempdir(), "/var/tmp"):  # noqa: S108
+            try:
+                room.append(shutil.disk_usage(place).free)
+            except FileNotFoundError:
+                if sure and place == own:
+                    raise
+        free = min(room)
+    except (ValueError, OSError) as exc:
+        raise ImageError(t("it is not known whether there is room for the copy that {tool} makes of it for a moment", tool=tool)) from exc
+    if free < 2 * size + 1_000_000_000:
+        raise ImageError(t("there is too little free space for the copy that {tool} makes of it for a moment", tool=tool))
+
+
+@asks
+def unpacked(tool: str, image: Image, sure: bool) -> dict[str, Any]:
+    _room(tool, image, sure)
+    with tempfile.TemporaryDirectory(prefix=f"nopeday-{OWN}-") as name:
         work = Path(name)
         (work / "store").mkdir()
         found = _save(tool, image, work / "store", set())
@@ -347,8 +387,7 @@ def _load(client: Client, tool: str, image: Image) -> dict[str, Any]:
             found = _save(tool, image, work / "store", set(found.wanting.values()))
         data = _contents(found.files, work)
         data["unread"] += ["/" + p for p in [*found.wanting, *found.large]]
-    client.keep(kept, json.dumps(data).encode())
-    return data
+    return json.loads(json.dumps(data))
 
 
 def as_machine(image: Image, data: dict[str, Any]) -> judge.Machine:

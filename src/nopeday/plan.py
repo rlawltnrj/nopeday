@@ -6,7 +6,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from functools import cmp_to_key
 
-from . import updates
+from . import remote, updates
 from .lang import t
 from .packages import Copy
 from .record import ON_DISK
@@ -26,10 +26,16 @@ class Step:
     waiting: int = 0  # system packages with a security update
     counted: set[str] = field(default_factory=set)  # the vulnerabilities that this step is about
     npm: int = 0  # how many of them are in the npm that came with this Node.js
+    pro: int = 0  # system packages whose update needs Ubuntu Pro
 
     @property
     def urgent(self) -> bool:
         return any(h.tier == "urgent" for h in self.hits)
+
+    @property
+    def only_pro(self) -> bool:
+        """Do all of these updates of the system come only with Ubuntu Pro? Then the command brings nothing without it."""
+        return bool(self.pro) and self.pro >= max(self.waiting, len({h.finding.what for h in self.hits}))
 
     @property
     def root(self) -> str:
@@ -39,7 +45,8 @@ class Step:
         """What is urgent by its danger, but first where something can be done. Then the system: one command for a lot."""
         worst = min((h.order() for h in self.hits), default=())
         helpless = not self.update.run and not any(h.exploited or h.malicious or h.finding.target for h in self.hits)
-        return (0, helpless, worst) if self.urgent else (1, self.key != SYSTEM, worst)
+        first = self.key == SYSTEM and not self.only_pro
+        return (0, helpless, worst) if self.urgent else (1, not first, worst or (9,))
 
 
 def groups(hits: list[Hit], key: Callable[[Hit], object]) -> list[list[Hit]]:
@@ -90,7 +97,11 @@ def update(items: list[Hit]) -> Update:
 
 
 def _stopgap(ident: str) -> str:
-    return t("no fix yet; look for a stopgap with: {command}", command=f"nopeday check {ident}")
+    return t("no fix yet; look for a stopgap with: {command}", command=f"nopeday check {ident}{remote.option()}")
+
+
+def _pro(items: list[Hit], waiting: dict[str, tuple]) -> int:
+    return sum(f.pro for f, _ in waiting.values()) or len({h.finding.what for h in items if h.finding.pro})
 
 
 def system(items: list[Hit], waiting: dict[str, tuple]) -> Update:
@@ -99,7 +110,7 @@ def system(items: list[Hit], waiting: dict[str, tuple]) -> Update:
     notes = []
     if any(f.kind == "kernel" for f in findings):
         notes.append(t("(then reboot)"))
-    if pro := sum(f.pro for f, _ in waiting.values()) or len({f.what for f in findings if f.pro}):
+    if pro := _pro(items, waiting):
         notes.append(t("{count} of them need Ubuntu Pro (free for personal use).", count=pro))
     return replace(out, notes=tuple(notes))
 
@@ -115,7 +126,7 @@ def steps(result: Scan, hits: list[Hit]) -> list[Step]:
     own = {k: v for k, v in result.updates.items() if not v[0].image}
     if ours or own:
         counted = set(ids(ours)).union(*(cves for _, cves in own.values()))
-        out.append(Step(SYSTEM, ours, system(ours, own), len(own), counted))
+        out.append(Step(SYSTEM, ours, system(ours, own), len(own), counted, pro=_pro(ours, own)))
     unfixed = [
         h
         for h in here
@@ -128,7 +139,7 @@ def steps(result: Scan, hits: list[Hit]) -> list[Step]:
             Step(
                 OPEN,
                 unfixed,
-                Update(notes=(_stopgap(first[0]), *(f"nopeday check {i}" for i in first[1:]))),
+                Update(notes=(_stopgap(first[0]), *(f"nopeday check {i}{remote.option()}" for i in first[1:]))),
                 0,
                 set(ids(unfixed)),
             )

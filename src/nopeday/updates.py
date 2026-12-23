@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import functools
 import os
 import pwd
@@ -15,6 +16,7 @@ from . import versions
 from .lang import t, visible
 from .packages import Copy
 from .record import norm
+from .remote import asks
 
 KERNEL_FIX = "sudo apt update && sudo apt full-upgrade"
 
@@ -61,6 +63,8 @@ def _at_least(name: str, version: str) -> str:
 
 
 def image(name: str) -> Update:
+    if not re.fullmatch(r"(?:\[[0-9a-fA-F:.]+\](?::\d+)?/)?[A-Za-z0-9][\w./:@-]*", name):
+        return Update(notes=(t("update it by hand: a program could take a name in it for an option or an address"),))
     return Update((("docker", "pull", name),),
                   (t("(then recreate its containers; for an image you build yourself: docker build --pull)"),))  # fmt: skip
 
@@ -69,19 +73,55 @@ def how_to_update(items: list[tuple[Copy, str]]) -> Update:
     """
     The command of whatever manages these copies, which share one project or environment. Changing files behind
     a manager's back does not last.
+
+    A server only answers the questions marked with `asks`, which are about facts. What it answers never becomes a command as
+    it is, because somebody is going to type what is made here.
     """
     root = items[0][0].root
     if not all(visible(x) for c, v in items for ch in (c.root, c.path, c.name, v) for x in ch):
         # Nobody should paste a name that was made to be more than a name.
         return Update(notes=(t("update it by hand: the name of its folder has characters that cannot be shown"),))
+    odd = Update(notes=(t("update it by hand: a program could take a name in it for an option or an address"),))
+    if not all(re.fullmatch(_NAMES.get(c.ecosystem, NAME), c.name.removeprefix("?:")) and (c.ecosystem in _NOT_NAMED or re.fullmatch(_TARGET, v))
+               for c, v in items):  # fmt: skip
+        return odd
     update = _update(items)
+    if not all(_plain(command) for command in update.run):
+        return odd
     if update.run and update.run[0][0] != "sudo" and (name := other_owner(root)):
         return replace(update, notes=(*update.notes, t("(run it as the user {name}, who owns the folder)", name=name)))
     return update
 
 
+NAME = r"[A-Za-z0-9_][\w.+-]*"  # never starts with "-": it would be read as an option
+VERSION = r"\d[\w.!+-]*"
+_NPM = r"(?:@[\w.~-]+/)?[A-Za-z0-9_][\w.~-]*"
+_NAMES = {"npm": _NPM, "composer": r"\w[\w.-]*/[\w.-]+", "maven": r"[\w.-]+(?::[\w.-]+)?", "wordpress": rf"core|(?:plugin|theme)/{NAME}",
+          "runtime": "node|python|php"}  # fmt: skip
+_NOT_NAMED = ("composer", "wordpress", "rubygems")  # their commands go to the newest version and do not name one
+_TARGET = r">?[A-Za-z0-9][\w.!+~:-]*"
+_OPTIONS = {"-m", "-p", "-g", "-R", "--prefix", "--python", "--user", "--fix", "--break-system-packages", "--with-dependencies"}
+
+
+def _plain(command: tuple[str, ...]) -> bool:
+    """Folders are named by whoever made them, and "--registry=http:" or "x@http:" can be such a name."""
+    if any(a.startswith("-") and a not in _OPTIONS and not a.startswith("--path=/")
+           and not re.fullmatch(rf"--reinstall-packages-from={VERSION}", a) for a in command):  # fmt: skip
+        return False
+    if command[:3] == ("uv", "tool", "upgrade") or command[0] == "pipx":
+        return bool(re.fullmatch(NAME, command[-1]))
+    wants = command[5:] if command[:3] == ("npm", "install", "-g") else command[2:] if command[:2] == ("npm", "install") else ()
+    return all(re.fullmatch(rf"{_NPM}@(?:npm:{_NPM}@)?(?:latest|>?{VERSION})", w) for w in wants)
+
+
 def other_owner(folder: str, really: bool = False) -> str:
     """The user this folder belongs to, if that is somebody else. Under sudo, the person who typed it is not, or `really`."""
+    name = _owner(folder, really)
+    return name if re.fullmatch(r"[\w.@$-]{1,64}", name) else "?" if name else ""
+
+
+@asks
+def _owner(folder: str, really: bool) -> str:
     try:
         owner = os.stat(folder).st_uid
         me = {os.geteuid()} | (set() if really else {int(os.environ.get("SUDO_UID") or -1)})
@@ -116,7 +156,7 @@ def _update(items: list[tuple[Copy, str]]) -> Update:
         if root == "/usr":
             return Update((("sudo", "apt", "update"), ("sudo", "apt", "install", "nodejs")), needs=needs)
         if "/.nvm/" in root:
-            return _kept_beside(root, copy.name, copy.version or "", target, ("nvm", "install", kept), needs)
+            return _with_nvm(root, copy.version or "", target, kept, needs)
         if "/uv/python/" in root:
             return _kept_beside(root, copy.name, copy.version or "", target, ("uv", "python", "upgrade", kept), needs)
         if is_conda(root):  # within its series: "update" would go from Node.js 22 to the newest there is
@@ -160,28 +200,125 @@ def _update(items: list[tuple[Copy, str]]) -> Update:
 
 def beside(root: str, name: str, needed: str) -> str:
     """The newest version that nvm or uv keeps beside this one, if it is in the needed series and new enough, or ""."""
+    try:
+        found = [v for v in _beside(root, name) if re.fullmatch(VERSION, v) and series(name, v) == series(name, needed)
+                 and versions.cmp_semver(v, needed) >= 0]  # fmt: skip
+        return max(found, key=functools.cmp_to_key(versions.cmp_semver), default="")
+    except ValueError:
+        return ""
+
+
+@asks
+def _beside(root: str, name: str) -> list[str]:
+    """The versions of the same kind that are ready to be used."""
     own = _KEPT.fullmatch(os.path.basename(root))
     if not own:
-        return ""
+        return []
     found = []
-    try:
+    with contextlib.suppress(OSError):
         for folder in Path(root).parent.iterdir():
             kept = _KEPT.fullmatch(folder.name)
             if kept and kept[1] == own[1] and kept[3] == own[3] and os.access(folder / "bin" / name, os.X_OK):
                 found.append(kept[2])
-        found = [v for v in found if series(name, v) == series(name, needed) and versions.cmp_semver(v, needed) >= 0]
-        return max(found, key=functools.cmp_to_key(versions.cmp_semver), default="")
-    except (OSError, ValueError):
-        return ""
+    return found
 
 
 def _kept_beside(root: str, name: str, old: str, needed: str, command: tuple[str, ...], needs: str) -> Update:
     """nvm and uv put a new version beside the old one, which stays until somebody takes it away."""
+    if not re.fullmatch(VERSION, old):
+        return Update((command,), (), "", needs, True)
     remove = f"nvm uninstall {old}" if command[0] == "nvm" else f"uv python uninstall {old}"
     if new := beside(root, name, needed):
         return Update((), (t("{new} is installed beside it. When nothing uses {old} any more: {command}", new=new, old=old,
                              command=remove),), "", needs, True)  # fmt: skip
     return Update((command,), (stays(old, remove),), "", needs, True)
+
+
+def _with_nvm(root: str, old: str, needed: str, kept: str, needs: str) -> Update:
+    """
+    New terminals use what "nvm alias default" says. "lts/*" is looked up again by every "nvm install", and once it is a version that is
+    not here, new terminals find no Node.js at all. And a new version has none of the programs of "npm install -g". nvm can take them
+    along, but reports success also when that failed. So what works now stays the default, by its number, until a look at the folders
+    shows that nothing is missing beside it.
+    """
+    update = _kept_beside(root, "node", old, needed, ("nvm", "install", kept), needs)
+    default, last, there = _new_terminals(root)
+    there = {v: names for v, names in there.items() if re.fullmatch(r"\d+\.\d+\.\d+", v)}
+    now = _taken(last, list(there))
+    if old not in there or last in ("", "system"):  # new terminals do not use nvm
+        return update
+    if now is None:
+        return Update((), (t("install a newer {name} from where this one came from", name="node"),), "", needs, True) if update.run else update
+    own, switch = there[old], ("nvm", "alias", "default", kept)
+    if not update.run:  # it is here already
+        if now not in ("", old):
+            return update
+        missing = sorted(set(own) - set(there.get(beside(root, "node", needed), {})))
+        if missing and now:
+            command = f"nvm use {kept} && nvm reinstall-packages {old}"  # and not the default: that says "done" too when it failed
+            return replace(update, notes=(t("(new terminals still use {old}, because these programs are only there: {names}. To take them along: {command})",
+                                            old=old, names=", ".join(missing), command=command), *update.notes))  # fmt: skip
+        return replace(update, run=(switch,), notes=(t("(so that new terminals use it)"), *update.notes))
+    lts, moves = default.startswith("lts/"), last in ("node", "stable", kept, f"v{kept}")  # what this installation can change by itself
+    run, notes, install = [], [], update.run[0]
+    if now and (lts or moves and there[now]):
+        run.append(("nvm", "alias", "default", now))
+    if own and now in ("", old) and not any(own.values()):  # a linked one is somebody's project, whose scripts would run
+        install += (f"--reinstall-packages-from={old}",)
+        notes.append(t("(what was installed with npm install -g comes along, in the same versions)"))
+    run.append(install)
+    if not now or now == old and not own and (lts or not moves):
+        run.append(switch)
+    elif now == old and own:
+        notes.append(t("(new terminals use {old} until everything has come along; then look again)", old=old))
+    if len(run) > 1:
+        notes.insert(0, t("(nvm alias default: what new terminals use)"))
+    return replace(update, run=tuple(run), notes=(*notes, *update.notes))
+
+
+def _taken(last: str, there: list[str]) -> str | None:
+    """The version that nvm takes for this name. "": none that is here. None: not known."""
+    order = functools.cmp_to_key(versions.cmp_semver)
+    if last in ("node", "stable"):
+        return max(there, key=order, default="")
+    if not re.fullmatch(r"v?\d+(\.\d+){0,2}", last):
+        return "" if last.startswith("lts/") and not last.startswith("lts/-") else None  # lts/-1: the one before
+    wanted = last.removeprefix("v")
+    return max((v for v in there if f"{v}.".startswith(f"{wanted}.")), key=order, default="")
+
+
+@asks
+def _new_terminals(root: str) -> tuple[str, str, dict[str, dict[str, bool]]]:
+    """
+    The default of nvm (or the LTS name it leads to), what that is when all names are followed, and for each version the packages of npm install -g. True:
+    only a link, or it could not be read, and then the name is one that no other version has.
+    """
+    folder = root.partition("/versions/node/")[0]
+    names = ["default"]
+    try:
+        while len(names) < 9 and re.fullmatch(r"[\w*-][\w.*-]*(/[\w*-][\w.*-]*)*", names[-1]):
+            with open(os.path.join(folder, "alias", *names[-1].split("/")), encoding="utf-8") as file:
+                names.append(file.readline(100).strip())
+        names.append("?")  # one leads to the other
+    except (FileNotFoundError, NotADirectoryError):  # so it is no name of the user
+        names += [""] * (len(names) == 1)
+    except (OSError, ValueError):
+        names.append("?")
+    there = {}
+    with contextlib.suppress(OSError):
+        for kept in Path(folder, "versions/node").iterdir():
+            there[kept.name.removeprefix("v")] = found = {}
+            own = kept / "lib/node_modules"
+            try:
+                tops = [p for p in own.iterdir() if p.name[0] != "."] if own.exists() else []
+                for top in sorted(tops, key=lambda p: p.name[0] == "@"):
+                    for p in top.iterdir() if top.name[0] == "@" else [top]:
+                        name = str(p.relative_to(own))
+                        if name not in ("npm", "corepack") and (p / "package.json").exists():
+                            found[name] = p.is_symlink()
+            except OSError:
+                found[f"? ({kept.name})"] = True
+    return next((n for n in names[1:] if n.startswith("lts/")), names[1]), names[-1], there
 
 
 def stays(old: str | None, command: str) -> str:
@@ -220,31 +357,49 @@ def _pip(copy: Copy, wants: list[str]) -> list[str]:
     root = copy.root
     if not (inside := _ENV.match(copy.path)):
         return []
-    python = os.path.join(root, "bin", "python")
-    if os.path.exists(os.path.join(root, "pyvenv.cfg")):
-        if os.path.isdir(os.path.join(inside[0], "pip")):
+    python, version = os.path.join(root, "bin", "python"), inside[1]
+    facts = _about_python(root, inside[0], version)
+    if "environment" in facts:
+        if "pip" in facts:
             return [python, "-m", "pip", "install", *wants]
         return ["uv", "pip", "install", "--python", python, *wants]  # uv makes environments without pip
-    version = inside[1]
-    managed = os.path.exists(f"/usr/lib/python{version}/EXTERNALLY-MANAGED")
-    if os.path.exists(f"{python}{version}"):  # a Python of its own, for example in /usr/local
-        return [*([] if os.access(root, os.W_OK) else ["sudo"]), python + version, "-m", "pip", "install", *wants]
-    if not os.path.exists(f"/usr/bin/python{version}"):
+    if "own" in facts:  # a Python of its own, for example in /usr/local
+        return [*([] if "writable" in facts else ["sudo"]), python + version, "-m", "pip", "install", *wants]
+    if "of the system" not in facts:
         return []
     # Installed with the system's pip beside the system's own packages, so it is updated the same way.
-    allow = ["--break-system-packages"] if managed else []
+    allow = ["--break-system-packages"] if "managed" in facts else []
     if root.endswith("/.local"):
         return [f"/usr/bin/python{version}", "-m", "pip", "install", "--user", *allow, *wants]
     return ["sudo", f"/usr/bin/python{version}", "-m", "pip", "install", *allow, *wants] if root == "/usr/local" else []
 
 
+@asks
+def _about_python(root: str, packages: str, version: str) -> set[str]:
+    return {k for k, v in {
+        "environment": os.path.exists(os.path.join(root, "pyvenv.cfg")), "pip": os.path.isdir(os.path.join(packages, "pip")),
+        "own": os.path.exists(os.path.join(root, "bin", "python" + version)), "writable": os.access(root, os.W_OK),
+        "managed": os.path.exists(f"/usr/lib/python{version}/EXTERNALLY-MANAGED"), "of the system": os.path.exists(f"/usr/bin/python{version}"),
+    }.items() if v}  # fmt: skip
+
+
+@asks
 def is_conda(root: str) -> bool:
     return os.path.isdir(os.path.join(root, "conda-meta"))
 
 
+_CONDA = ("conda", "mamba", "micromamba")
+
+
 def _conda() -> str:
     """conda, unless this computer only has one of its relatives."""
-    return next((n for n in ("conda", "mamba", "micromamba") if find_conda(n)), "conda")
+    found = _which_conda()
+    return found if found in _CONDA else "conda"
+
+
+@asks
+def _which_conda() -> str:
+    return next((n for n in _CONDA if find_conda(n)), "conda")
 
 
 _KEPT = re.compile(r"(v|cpython-)(\d+\.\d+\.\d+)(|[+-].*)")
@@ -279,6 +434,7 @@ def find_conda(name: str) -> str | None:
     return next((p for p in places if p and os.access(p, os.X_OK)), None) or shutil.which(name)
 
 
+@asks
 @functools.cache
 def _conda_names(root: str) -> dict[tuple[str, str], str]:
     """
@@ -300,7 +456,7 @@ def _in_conda(root: str, items: list[tuple[Copy, str]]) -> Update:
     theirs = _conda_names(root)
     names, others = [], {}
     for copy, target in items:
-        if found := theirs.get((copy.name, copy.version or "")):
+        if re.fullmatch(NAME, found := theirs.get((copy.name, copy.version or ""), "")):
             names.append(found)
         else:
             others[copy.name] = _at_least(copy.name, target)
@@ -317,9 +473,10 @@ def _in_conda(root: str, items: list[tuple[Copy, str]]) -> Update:
 
 def _node(copy: Copy, target: str, names: list[str]) -> Update:
     """The command of the manager that made this node_modules folder; another one would build it anew."""
+    files = _traces(copy.root)
 
-    def there(*files: str) -> bool:
-        return any(os.path.exists(os.path.join(copy.root, f)) for f in files)
+    def there(*names: str) -> bool:
+        return any(n in files for n in names)
 
     if there("pnpm-lock.yaml", "node_modules/.pnpm", "node_modules/.modules.yaml"):
         return Update((("pnpm", "audit", "--fix"), ("pnpm", "install")))
@@ -337,3 +494,11 @@ def _node(copy: Copy, target: str, names: list[str]) -> Update:
     return Update(
         (("npm", "install", f"{folder}@{target}" if folder == copy.name else f"{folder}@npm:{copy.name}@{target}"),)
     )
+
+
+@asks
+def _traces(root: str) -> set[str]:
+    """What the managers of Node.js packages leave in a project."""
+    names = ("pnpm-lock.yaml", "node_modules/.pnpm", "node_modules/.modules.yaml", "bun.lock", "bun.lockb", ".yarnrc.yml",
+             "node_modules/.yarn-state.yml", "yarn.lock", "node_modules/.yarn-integrity")  # fmt: skip
+    return {n for n in names if os.path.exists(os.path.join(root, n))}

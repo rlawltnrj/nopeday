@@ -24,6 +24,7 @@ from .machine import Copy, Inventory
 from .net import Client, SourceError
 from .packages import Unreadable, load_json
 from .record import Component, address, norm, ranges, runtime
+from .remote import asks
 
 BASE = "https://github.com/CVEProject/cvelistV5/releases/download"
 LATEST = "https://api.github.com/repos/CVEProject/cvelistV5/releases?per_page=1"
@@ -118,8 +119,11 @@ def repositories(copy: Copy) -> set[str]:
     """The GitHub repositories an installed package names as its own."""
     if copy.repos is not None:
         return copy.repos
-    if copy.ecosystem not in ("npm", "pypi"):
-        return set()
+    return _named(copy) if copy.ecosystem in ("npm", "pypi") else set()
+
+
+@asks
+def _named(copy: Copy) -> set[str]:
     try:
         if copy.ecosystem == "npm":
             data = load_json(os.path.join(copy.path, "package.json"))

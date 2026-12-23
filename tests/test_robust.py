@@ -7,6 +7,8 @@ import json
 import os
 import re
 import tarfile
+import time
+import urllib.error
 import zipfile
 from pathlib import Path
 
@@ -165,6 +167,46 @@ def test_a_damaged_database_is_built_again(tmp_path):
     assert len(found["demo"]) == 1
 
 
+def test_a_source_is_asked_for_what_is_newer(tmp_path, monkeypatch):
+    class Answer(io.BytesIO):
+        def __init__(self, raw, **headers):
+            super().__init__(raw)
+            self.headers = {"Last-Modified": DATE, **headers}
+
+    DATE, URL = "Tue, 22 Dec 2026 17:44:22 GMT", "https://www.cisa.gov/x.json"
+    client, asked, answers = Client(cache=tmp_path), [], []
+
+    def reply(request, timeout):
+        asked.append(request.get_header("If-modified-since"))
+        answer = answers.pop(0)
+        if isinstance(answer, int):
+            raise urllib.error.HTTPError(URL, answer, "", {}, None)
+        return answer
+
+    def later():
+        for p in tmp_path.iterdir():
+            os.utime(p, (time.time() - 7200,) * 2)
+
+    monkeypatch.setattr(client._opener, "open", reply)
+    answers[:] = [Answer(b"one"), 304, Answer(b"two")]
+    assert [client.fetch(URL), client.fetch(URL)] == [b"one", b"one"] and asked == [None]  # within an hour nobody is asked
+    later()
+    assert [client.fetch(URL), client.fetch(URL)] == [b"one", b"one"] and asked == [None, DATE]  # unchanged: good for another hour
+    later()
+    assert client.fetch(URL) == b"two" and asked == [None, DATE, DATE]
+    next(p for p in tmp_path.iterdir() if p.suffix != ".since").write_bytes(b"tw")  # damaged, so the date says nothing about it
+    later()
+    answers[:] = [Answer(b"three", **{"Last-Modified": "x\r\ny: z"})]
+    assert client.fetch(URL) == b"three" and asked[-1] is None
+    later()
+    answers[:] = [Answer(b"four"), 304, Answer(b"cut", **{"Content-Length": "9"})]
+    assert client.fetch(URL) == b"four" and asked[-1] is None  # a date that is none was not kept
+    with pytest.raises(SourceError):  # "unchanged" to somebody who did not ask
+        client.fetch(URL, ttl=0)
+    with pytest.raises(SourceError, match="incomplete"):
+        client.fetch(URL, ttl=0)
+
+
 def test_damaged_answers_are_source_errors(tmp_path, monkeypatch):
     class Answer(io.BytesIO):
         status, headers = 200, {"Content-Encoding": "gzip"}
@@ -223,6 +265,7 @@ def test_hard_links_in_an_image(tmp_path, monkeypatch):
         return images._unpack(io.BytesIO(raw), store, extra)
 
     monkeypatch.setattr(images, "_save", save)
+    monkeypatch.setattr(images, "_room", lambda *a: None)
     client = Fake({})
     client.cache = tmp_path
     data = images._load(client, "docker", images.Image("ab" * 32, "shop:1"))
@@ -646,7 +689,7 @@ def test_a_linked_site_is_seen_running(tmp_path, monkeypatch):
     demo = inventory.copies["npm", "demo"]
     assert [c.path for c in demo] == [str(www / "again/node_modules/demo")] and inventory.web == {str(data)}
     for args, cwd in ((["node", f"{www}/shop/server.js"], "/"), (["node", f"{data}/server.js"], "/"), (["node", "x.js"], str(data))):
-        judge._real.cache_clear()
+        judge._really.cache_clear()
         assert judge.users_of(demo[0], [proc(args, cwd=cwd)], inventory.web)[0] is True
     assert judge.users_of(demo[0], [proc(["node", "/other/x.js"], cwd="/other")], inventory.web)[0] is False
     # The same site when /data is searched and /var/www/shop only links to it.

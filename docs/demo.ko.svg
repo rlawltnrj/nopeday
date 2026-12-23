@@ -2,7 +2,7 @@
 <rect width="989" height="594" rx="10" fill="#11151c"/>
 <g fill="#3a4250"><circle cx="22" cy="20" r="6"/><circle cx="42" cy="20" r="6"/><circle cx="62" cy="20" r="6"/></g>
 <g font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,'DejaVu Sans Mono','Noto Sans Mono CJK KR',monospace" font-size="13.4" fill="#d5dbe5">
-<text x="20" y="54" font-weight="700">$ nopeday</text>
+<text x="20" y="54" font-weight="700">$ nopeday cli</text>
 <text x="20" y="73">이 컴퓨터와 관련된 알려진 취약점 167개, 긴급한 곳 4군데</text>
 <text x="20" y="111">먼저 할 일</text>
 <text x="20" y="130">1. /var/www/html (wordpress)  [치명적, 같은 프로젝트가 실행 중, 네트워크에 열려 있음]</text>

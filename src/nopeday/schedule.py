@@ -47,6 +47,10 @@ def install(at: str) -> bool:
     return _systemctl("daemon-reload") and _systemctl("enable", "--now", f"{NAME}.timer")
 
 
+def installed() -> bool:
+    return (folder() / f"{NAME}.timer").is_file()
+
+
 def remove() -> None:
     _systemctl("disable", "--now", f"{NAME}.timer")
     for name in units("09:00"):

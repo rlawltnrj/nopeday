@@ -13,6 +13,8 @@ If the command `nopeday` is missing, say so and give the user the command that i
 
 1. No ID given: `nopeday scan --json`; `todo` holds the steps in order. Tell the urgent ones and stop there unless asked for more.
    An ID given: `nopeday check <ID> --json`.
+   About a server the user names: add `--server <what they type after ssh>`. That only reads there. It works for you only if the login needs no
+   password; otherwise give the user the command. Never guess an address, and never log in yourself to run what nopeday printed.
 2. Start your answer with the verdict in plain words, in the user's language, then the one thing to do first.
    `unknown` is not "safe": say what could not be checked. `absent` means "not in the places searched".
 3. If a fix exists, give the command the program printed. Do not run it, and never run `nopeday fix`: it asks a person before

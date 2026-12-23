@@ -5,13 +5,14 @@ import os
 import pty
 import re
 import stat
+import subprocess
 import sys
 import time
 import types
 
 import pytest
 
-from nopeday import cli, fix, ignore, judge, lang, page, plan, report, updates
+from nopeday import cli, fix, ignore, judge, lang, page, plan, report, updates, words
 from nopeday.packages import Copy
 from nopeday.scan import Hit, Scan
 from nopeday.updates import Update
@@ -181,11 +182,11 @@ def test_conda_has_names_of_its_own(tmp_path, monkeypatch):
 
 
 NVM, UV, PIPX = "/home/u/.nvm/versions/node/v24.1.0", "/home/u/.local/share/uv/", "/home/u/.local/share/pipx/venvs/"
-SAFE = [(("nvm", "install", "24"), NVM), (("npm", "install", "-g", "--prefix", NVM, "npm@latest"), NVM + "/lib"),
+SAFE = [(("nvm", "install", "24"), NVM), (("nvm", "install", "24", "--reinstall-packages-from=24.1.0"), NVM), (("nvm", "alias", "default", "24"), NVM), (("nvm", "alias", "default", "24.1.0"), NVM), (("npm", "install", "-g", "--prefix", NVM, "npm@latest"), NVM + "/lib"),
         (("uv", "tool", "upgrade", "ruff"), UV + "tools/ruff"), (("uv", "python", "upgrade", "3.12"), UV + "python/cpython-3.12.1-linux"),
         (("pipx", "upgrade", "a.b-c"), PIPX + "a.b-c"), (("sudo", "apt", "update"), ""), (("apk", "upgrade"), ""),
         (("conda", "update", "-p", "/home/u/conda/envs/x y", "a", "b_c"), "/home/u/conda/envs/x y")]  # fmt: skip
-UNSAFE = [("nvm", "install", "24; id"), ("nvm", "install", "--x"), ("uv", "tool", "upgrade", "--all"), ("pipx", "upgrade", "-e"),
+UNSAFE = [("nvm", "install", "24; id"), ("nvm", "alias", "default", "24; id"), ("nvm", "alias", "x", "24"), ("nvm", "install", "24", "--reinstall-packages-from=x"), ("nvm", "install", "--x"), ("uv", "tool", "upgrade", "--all"), ("pipx", "upgrade", "-e"),
           ("conda", "update", "-p", "/x", "a", "--file=/tmp/x"), ("conda", "update", "-p", "x", "a"), ("conda", "update", "-p", "/x"),
           ("conda", "install", "-p", "/x", "evil"), ("conda", "install", "-p", "/x", "evil>=1,<2"),
           ("npm", "install", "-g", "--prefix", "/n", "evil@latest"), ("npm", "install", "-g", "--prefix", "/n", "npm@latest", "evil"),
@@ -285,10 +286,10 @@ def test_a_new_version_is_only_said_to_be_there_when_it_is(tmp_path):
     before = python_step(tmp_path)
     assert before[0].update.run == (("uv", "python", "upgrade", "3.12"),)
     for kept in ("cpython-3.12.8-linux-x86_64-gnu", "cpython-3.13.9-linux-x86_64-gnu", "cpython-3.12.9+freethreaded-linux-x86_64-gnu"):
-        text = fix.result(before[0], python_step(tmp_path, kept), True)
+        text = fix.result(before[0], python_step(tmp_path, kept), True, [])
         assert "no version that is new enough" in text and "update uv first" in text and "uninstall" not in text
     after = python_step(tmp_path, "cpython-3.12.10-linux-x86_64-gnu")
-    text = fix.result(before[0], after, True)
+    text = fix.result(before[0], after, True, [])
     assert "3.12.10 is installed beside it" in text and "uv python uninstall 3.12.1" in text
     assert not after[0].update.run  # and it is not offered again
 
@@ -338,7 +339,7 @@ def test_fix_runs_what_got_a_yes_and_looks_again(monkeypatch, capsys):
     before = [system_hit(), hit(root=UV + "tools/ruff", kind="pypi"), hit(OTHER, root=UV + "tools/black", kind="pypi"), hit(root="/srv/shop")]
     look(monkeypatch, Scan("2030-01-01", before), Scan("2030-01-01", before[2:]))
     ran = ready(monkeypatch, ["y", "ㅛ", ""])
-    assert cli.main(["fix"]) == 12
+    assert cli.main(["fix", "--plain"]) == 12
     assert ran == [("sudo", "apt", "update"), ("sudo", "apt", "upgrade"), ("uv", "tool", "upgrade", "ruff")]
     text = capsys.readouterr().out
     assert text.count("done: nothing known is left there") == 2 and "For you to do" in text and "cd /srv/shop && npm install" in text
@@ -357,7 +358,7 @@ def test_a_version_beside_the_old_one_is_not_called_unchanged(monkeypatch, capsy
             (kept / "v24.3.1/bin").mkdir(parents=True)
             (kept / "v24.3.1/bin/node").write_text("")
             monkeypatch.setattr(fix, "run", lambda command, root, ran=ran: ran.append(command) or (kept / "v24.3.1/bin/node").chmod(0o755) or 0)
-        cli.main(["fix"])
+        cli.main(["fix", "--plain"])
         text = capsys.readouterr().out
         assert ran == [("nvm", "install", "24")] and "unchanged" not in text
         assert ("24.3.1 is installed beside it" in text) is arrives
@@ -368,7 +369,7 @@ def test_a_version_beside_the_old_one_is_not_called_unchanged(monkeypatch, capsy
 def test_nothing_but_a_yes_is_a_yes(monkeypatch, capsys, answer):
     look(monkeypatch, Scan("2030-01-01", [system_hit()]))
     ran = ready(monkeypatch, [answer])
-    cli.main(["fix"])
+    cli.main(["fix", "--plain"])
     assert ran == [] and "Looked again" not in capsys.readouterr().out
 
 
@@ -377,13 +378,13 @@ def test_without_a_terminal_nothing_runs(monkeypatch, capsys):
     monkeypatch.setattr(fix.subprocess, "run", lambda *a, **k: pytest.fail("must not run"))
     monkeypatch.setattr("builtins.input", lambda question: pytest.fail("must not ask"))
     monkeypatch.setattr(fix.sys, "stdin", types.SimpleNamespace(isatty=lambda: False))
-    assert cli.main(["fix"]) == 12 and "only at a terminal" in capsys.readouterr().out
+    assert cli.main(["fix", "--plain"]) == 12 and "only at a terminal" in capsys.readouterr().out
 
 
 def test_after_a_failed_command_the_next_one_of_the_step_does_not_run(monkeypatch, capsys):
     look(monkeypatch, Scan("2030-01-01", [system_hit()]))
     ran = ready(monkeypatch, ["y"], [100])
-    cli.main(["fix"])
+    cli.main(["fix", "--plain"])
     text = capsys.readouterr().out
     assert ran == [("sudo", "apt", "update")] and "error (100)" in text and "unchanged" in text
 
@@ -392,7 +393,7 @@ def test_after_a_failed_command_the_next_one_of_the_step_does_not_run(monkeypatc
 def test_a_second_look_that_saw_nothing_proves_nothing(monkeypatch, capsys, blind):
     look(monkeypatch, Scan("2030-01-01", [system_hit()], lasting=["snaps"]), Scan("2030-01-01", **({"lasting": ["snaps"]} | blind)))
     ready(monkeypatch, ["y"])
-    cli.main(["fix"])
+    cli.main(["fix", "--plain"])
     text = capsys.readouterr().out
     assert "done" not in text and "second look was not complete" in text and next(iter(blind.values()))[0] in text
 
@@ -419,7 +420,7 @@ def test_one_command_for_two_places_names_both(monkeypatch, capsys):
             for w, k in (("python", "runtime"), ("pip", "pypi"))]  # fmt: skip
     look(monkeypatch, Scan("2030-01-01", hits), Scan("2030-01-01"))
     ran = ready(monkeypatch, ["y"])
-    cli.main(["fix"])
+    cli.main(["fix", "--plain"])
     text = capsys.readouterr().out
     assert len(ran) == 1 and "the same command is also for: pip 3.12.1" in text and text.count("done: nothing known") == 2
 
@@ -428,7 +429,7 @@ def test_fix_refuses_sudo(monkeypatch, capsys):
     monkeypatch.setattr(os, "geteuid", lambda: 0)
     monkeypatch.setenv("SUDO_UID", "1000")
     monkeypatch.setattr(cli, "look", lambda *a: pytest.fail("must not start"))
-    assert cli.main(["fix"]) == 2 and "without sudo" in capsys.readouterr().out
+    assert cli.main(["fix", "--plain"]) == 2 and "without sudo" in capsys.readouterr().out
 
 
 def test_scan_and_check_have_no_way_to_run_a_fix():
@@ -556,3 +557,137 @@ def test_the_json_has_the_same_steps(monkeypatch, capsys):
 ])  # fmt: skip
 def test_what_people_type(typed, meant):
     assert cli.spell_out(typed) == meant
+
+
+LEAVES = """
+import os, pathlib, sys, tempfile, threading, time
+from concurrent.futures import ThreadPoolExecutor
+from nopeday import app, cli
+from nopeday.net import OWN, Client
+
+def look(client, args):  # as a search is: programs and requests, several at a time, and many still to come
+    (client.cache / f"osv-npm.sqlite.{OWN}.zip.part").write_text("half")
+    (client.cache / "osv-npm.sqlite").write_text("whole")
+    (client.cache / f"osv-npm.sqlite.{os.getpid()}-other.part").write_text("of another nopeday")  # in a container, all can have the number 1
+    tempfile.mkdtemp(prefix=f"nopeday-{OWN}-")
+    with ThreadPoolExecutor(2) as pool:
+        list(pool.map(lambda n: time.sleep(5), range(20)))
+
+def run(screen):  # somebody chooses "Quit" while it looks
+    screen.searching = threading.Thread(target=lambda: screen.look(None), daemon=True)
+    screen.searching.start()
+    time.sleep(0.5)
+
+cli.look, app.Nopeday.run, cli._app = look, run, lambda: app
+client = Client()
+client.cache.mkdir(parents=True, exist_ok=True)
+print("said")
+sys.exit(cli.run_app(client, cli.arguments().parse_args(["tui"])))
+"""
+
+
+def test_leaving_does_not_wait_for_the_search(tmp_path):
+    """Python waits at its end until every thread of a pool has done all that was asked of it."""
+    (tmp_path / "tmp").mkdir()
+    begun = time.monotonic()
+    ran = subprocess.run([sys.executable, "-c", LEAVES], env=os.environ | {"XDG_CACHE_HOME": str(tmp_path / "cache"), "TMPDIR": str(tmp_path / "tmp")},
+                         capture_output=True, text=True, timeout=60)  # fmt: skip
+    assert (ran.returncode, ran.stdout) == (130, "said\n"), ran.stderr
+    assert time.monotonic() - begun < 4
+    left = sorted(p.name for p in tmp_path.rglob("*") if p.is_file())
+    assert len(left) == 2 and left[0] == "osv-npm.sqlite" and left[1].endswith("-other.part") and not list((tmp_path / "tmp").iterdir())
+
+
+PIN, CARRY = "nvm alias default 24.1.0 && ", "nvm install 24 --reinstall-packages-from=24.1.0"
+WAIT = " (the old one stays the default until a second look)"
+
+
+@pytest.mark.parametrize("default, lts, beside, packages, wanted", [
+    ("", "", "", "semver", "nvm install 24"), ("system", "", "", "semver", "nvm install 24"),
+    ("24", "", "", "", "nvm install 24"), ("work", "24", "", "", "nvm install 24"),
+    ("work", "24", "", "semver", PIN + CARRY + WAIT), ("work", "work", "", "semver", "by hand"), ("iojs", "", "", "semver", "by hand"),
+    ("lts/-1", "", "", "", "by hand"), ("lts/-1", "", "24.3.0", "", ""), ("work", "lts/*", "", "", "nvm alias default 22.5.0 && nvm install 24"),
+    ("24", "", "", "semver @x!", PIN + "nvm install 24" + WAIT), ("v24.1.0", "", "", "@x!", "nvm install 24" + WAIT),  # what cannot be read
+    ("v24.1.0", "", "24.3.0 semver @x!", "semver @x!", "missing: ? (v24.1.0)"), ("v24.1.0", "", "24.3.0 semver @x!", "semver", "nvm alias default 24"),
+    ("24", "", "", "semver @work/npm->", PIN + "nvm install 24" + WAIT), ("24.1.0", "", "", "@work/corepack", CARRY + WAIT),
+    ("24", "", "", "npm corepack .x @empty/", "nvm install 24"),
+    ("24", "", "", "semver", PIN + CARRY + WAIT), ("node", "", "", "@a/b", PIN + CARRY + WAIT),
+    ("v24.1.0", "", "", "", "nvm install 24 && nvm alias default 24"),
+    ("24.1.0", "", "", "semver", CARRY + WAIT),
+    ("v24.1.0", "", "", "semver linked->", "nvm install 24" + WAIT), ("24", "", "", "linked->", PIN + "nvm install 24" + WAIT),
+    ("v22.5.0", "", "", "semver", "nvm install 24"),  # another one, which stays as it is
+    ("22.5", "", "", "semver", "nvm install 24"), ("work", "22.5", "", "semver", "nvm install 24"),
+    ("24.1", "", "", "", "nvm install 24 && nvm alias default 24"), ("24.1", "", "", "semver", CARRY + WAIT),
+    ("work", "v24.1.0", "", "", "nvm install 24 && nvm alias default 24"), ("work", "v24.1.0", "", "semver", CARRY + WAIT),
+    ("v24", "", "", "", "nvm install 24"), ("stable", "", "", "", "nvm install 24"),
+    ("v23.9.9", "", "", "", "nvm install 24 && nvm alias default 24"),  # one that has gone
+    ("v23.9.9", "", "", "semver", CARRY + " && nvm alias default 24"),
+    ("lts/*", "v24.1.0", "", "", PIN + "nvm install 24 && nvm alias default 24"),
+    ("lts/*", "v24.1.0", "", "semver", PIN + CARRY + WAIT),
+    ("lts/*", "v22.5.0", "", "", "nvm alias default 22.5.0 && nvm install 24"),  # there is a 22.9.0 too, which was not used
+    ("lts/*", "v26.1.0", "", "", "nvm install 24 && nvm alias default 24"),  # not here: new terminals find nothing already
+    ("lts/*", "v26.1.0", "24.3.0", "semver", "nvm alias default 24"),
+    ("v24.1.0", "", "24.3.0", "", "nvm alias default 24"),
+    ("v24.1.0", "", "24.3.0 semver @a/b", "semver @a/b", "nvm alias default 24"),
+    ("v24.1.0", "", "24.3.0 semver", "semver @a/b", "missing: @a/b"),  # nvm says that all went well then too
+    ("lts/*", "v24.3.0", "24.3.0", "semver", ""), ("24", "", "24.3.0", "semver", ""), ("lts/../../x", "", "24.3.0", "", ""),
+])  # fmt: skip
+def test_new_terminals_still_find_node(monkeypatch, tmp_path, default, lts, beside, packages, wanted):
+    """What works in a new terminal goes on working there: Node.js, and the programs of npm install -g."""
+    monkeypatch.setenv("NVM_DIR", str(tmp_path / ".nvm"))
+    kept, alias = tmp_path / ".nvm/versions/node", tmp_path / ".nvm/alias"
+    root = kept / "v24.1.0"
+    beside, _, there = beside.partition(" ")
+
+    def installed(version, names):
+        (kept / f"v{version}/bin").mkdir(parents=True)
+        (kept / f"v{version}/bin/node").write_text("")
+        (kept / f"v{version}/bin/node").chmod(0o755)
+        for name in names.split():
+            place = kept / f"v{version}/lib/node_modules" / name.removesuffix("->")
+            if name.endswith("!"):
+                place.parent.mkdir(parents=True, exist_ok=True)
+                place.write_text("")  # nobody can list this one
+                continue
+            place.parent.mkdir(parents=True, exist_ok=True)
+            real = tmp_path / "project" if name.endswith("->") else place
+            real.mkdir(parents=True)
+            if not name.endswith("/"):
+                (real / "package.json").write_text("{}")
+            if real != place:
+                place.symlink_to(real)
+
+    for version, names in (("22.5.0", "yarn"), ("22.9.0", ""), ("24.1.0", packages), *([(beside, there)] if beside else [])):
+        installed(version, names)
+    (alias / "lts").mkdir(parents=True)
+    if default:
+        (alias / "default").write_text(default + "\n")
+    if default == "work":
+        (alias / "work").write_text(lts + "\n")
+        (alias / "lts/*").write_text("lts/name\n")
+        (alias / "lts/name").write_text("v22.5.0\n")
+    elif lts:
+        (alias / "lts/*").write_text("lts/name\n")
+        (alias / "lts/name").write_text(lts + "\n")
+    update = updates.how_to_update([(Copy("runtime", "node", str(root), str(root), "24.1.0"), "24.2.0")])
+    if wanted == "by hand":
+        assert not update.run and "install a newer node" in str(update)
+        return
+    if missing := wanted.partition("missing: ")[2]:
+        assert not update.run and f"only there: {missing}. " in str(update) and "nvm reinstall-packages 24.1.0" in str(update)
+        assert "nvm alias default" not in str(update)
+        return
+    assert update.command() == wanted.removesuffix(WAIT) and update.beside and (not wanted or fix.can_run(update, str(root)))
+    assert ("comes along" in str(update)) is ("--reinstall" in wanted)
+    assert ("until everything has come along" in str(update)) is wanted.endswith(WAIT)
+    if beside:
+        assert "24.3.0 is installed beside it" in str(update)
+
+
+def test_only_the_new_terminals_are_missing(monkeypatch):
+    change = Update((("nvm", "alias", "default", "24"),), ("(so that new terminals use it)", "24.3.0 is beside it."), beside=True)
+    install = Update((("nvm", "install", "24"), ("nvm", "alias", "default", "24")), beside=True)
+    before, after = (plan.Step(("runtime", NVM), [hit("CVE-2030-3333", "node", NVM, kind="runtime")], u) for u in (install, change))
+    assert fix.result(before, [after], True, []).endswith("One more step is left, so that new terminals use it: nvm alias default 24")
+    assert "no version that is new enough" in fix.result(before, [before], True, [])
+    assert "New terminals use it" in words.effect(after) and "next to the old one" in words.effect(before)

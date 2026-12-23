@@ -8,7 +8,7 @@ import os
 import tempfile
 from pathlib import Path
 
-from . import __version__, judge
+from . import __version__, judge, remote
 from .lang import language, t
 from .plan import Step, groups, ids, packages, place, steps, target
 from .record import ON_DISK
@@ -22,8 +22,12 @@ STYLE = """
 @media (prefers-color-scheme: dark) { :root { --ink: #e6e9ee; --soft: #9aa5b4; --line: #323945; --page: #14171c;
   --card: #1c2027; --bad: #ff9a92; --badpage: #3a1d1c; --warn: #f0b866; --ok: #7ed0a1; --code: #262b34; } }
 * { box-sizing: border-box; }
-body { margin: 0; background: var(--page); color: var(--ink); font: 16px/1.6 system-ui, "Noto Sans", "Noto Sans CJK KR",
-  "Malgun Gothic", "Hiragino Sans", "Microsoft YaHei", sans-serif; }
+body { margin: 0; background: var(--page); color: var(--ink); font: 16px/1.6 var(--text); }
+/* Chinese, Japanese and Korean share many signs that each writes in its own way, so each needs its own fonts. */
+:root { --latin: system-ui, "Segoe UI", "Noto Sans"; --text: var(--latin), sans-serif; --mono: ui-monospace, "Cascadia Mono", Consolas, Menlo, "DejaVu Sans Mono"; }
+:root:lang(ko) { --text: "Segoe UI", "Apple SD Gothic Neo", "Malgun Gothic", "Noto Sans KR", "Noto Sans CJK KR", NanumGothic, var(--latin), sans-serif; }
+:root:lang(ja) { --text: "Segoe UI", "Hiragino Sans", "Yu Gothic UI", Meiryo, "Noto Sans JP", "Noto Sans CJK JP", var(--latin), sans-serif; }
+:root:lang(zh) { --text: "Segoe UI", "PingFang SC", "Microsoft YaHei", "Noto Sans SC", "Noto Sans CJK SC", var(--latin), sans-serif; }
 main { max-width: 56rem; margin: 0 auto; padding: 2.5rem 1.25rem 4rem; }
 h1 { font-size: 1.7rem; line-height: 1.3; margin: 0 0 .25rem; } h2 { font-size: 1.2rem; margin: 2.75rem 0 .75rem; }
 p { margin: .25rem 0; } .soft { color: var(--soft); font-size: .92rem; }
@@ -38,7 +42,7 @@ ol > li.bad { border-color: var(--bad); }
 h3 { font-size: 1.02rem; margin: 0; overflow-wrap: anywhere; } ol h3::before { content: counter(step) ". "; color: var(--soft); }
 .flags { color: var(--warn); font-size: .92rem; } .bad > .flags { color: var(--bad); }
 pre { background: var(--code); border-radius: .4rem; padding: .6rem .75rem; margin: .6rem 0 .25rem; white-space: pre-wrap;
-  overflow-wrap: anywhere; font: .88rem/1.5 ui-monospace, "Cascadia Mono", Consolas, monospace; user-select: all; }
+  overflow-wrap: anywhere; font: .88rem/1.5 var(--mono), var(--text), monospace; user-select: all; }
 details { background: var(--card); border: 1px solid var(--line); border-radius: .6rem; margin: 0 0 .6rem; }
 summary { cursor: pointer; padding: .7rem 1rem; overflow-wrap: anywhere; } details > div { padding: 0 1rem 1rem; overflow-x: auto; }
 table { border-collapse: collapse; width: 100%; font-size: .9rem; } td, th { text-align: left; vertical-align: top;
@@ -105,7 +109,7 @@ def render(result: Scan, hits: list[Hit], now: dt.datetime | None = None) -> str
     now = now or dt.datetime.now()
     total = len({h.ids[0] for h in hits}.union(*(cves for _, cves in result.updates.values())))
     urgent = sum(s.urgent for s in todo)
-    title = t("Security check of {computer}", computer=os.uname().nodename)
+    title = t("Security check of {computer}", computer=remote.now() or os.uname().nodename)
     counts = [(urgent, t("urgent"), "bad" if urgent else ""), (len(todo) - urgent, t("a fix is waiting"), ""),
               *((len(groups([h for h in hits if h.tier == tier], place)), text, "")
                 for tier, text in (("watch", t("serious, no fix yet")), ("possible", t("could not be decided"))))]  # fmt: skip

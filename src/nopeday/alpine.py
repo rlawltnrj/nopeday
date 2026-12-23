@@ -19,7 +19,7 @@ class AlpineTracker(Tracker):
         packages: dict[str, Any] = {}
         cves: dict[str, Any] = {}
         for repository in ("main", "community"):
-            data = client.get(URL.format(codename, repository), ttl=6 * 3600, timeout=60)
+            data = client.get(URL.format(codename, repository), timeout=60)
             if not isinstance(data, dict):
                 raise SourceError(f"Alpine has no security data for {codename}")
             for item in data.get("packages") or []:
