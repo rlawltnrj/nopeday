@@ -547,3 +547,12 @@ def test_the_json_has_the_same_steps(monkeypatch, capsys):
     cli.main(["scan", "--json"])
     todo = json.loads(capsys.readouterr().out)["todo"]
     assert [(x["place"], x["nopeday_fix"]) for x in todo] == [("system packages", True), ("demo 1.0.0 -> 2.0.0", False)]
+
+
+@pytest.mark.parametrize("typed, meant", [
+    ([], ["scan"]), (["--all"], ["scan", "--all"]), (["--lang", "ko"], ["scan", "--lang", "ko"]), (["--help"], ["--help"]),
+    (["--lang", "ko", "--help"], ["--help"]), (["--lang", "ko", "-h"], ["--help"]), (["--lang", "ko", "--version"], ["--version"]),
+    (["scan", "--help"], ["scan", "--help"]), (["help", "fix"], ["fix", "--help"]), ([CVE, "--all"], ["check", CVE, "--all"]),
+])  # fmt: skip
+def test_what_people_type(typed, meant):
+    assert cli.spell_out(typed) == meant

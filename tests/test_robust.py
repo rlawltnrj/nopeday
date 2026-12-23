@@ -707,7 +707,7 @@ def test_messages_of_find(monkeypatch):
         monkeypatch.setattr(machine.subprocess, "run", lambda *a, done=done, **k: done)
         assert machine._find("/", 9e9)[1:] == (["/root"], [], True)
     for text, code, broken in (("find: '/srv/a': Input/output error\n", 1, ["/srv/a"]), ("", -9, ["/"]),
-                               ("find: '/proc/1': No such file or directory\n", 1, [])):  # fmt: skip
+                               ("find: '/proc/1': No such file or directory\n", 1, []), ("find: warning: something: odd\n", 0, [])):  # fmt: skip
         done = machine.subprocess.CompletedProcess([], code, b"", text.encode())
         monkeypatch.setattr(machine.subprocess, "run", lambda *a, done=done, **k: done)
         assert machine._find("/", 9e9)[1:] == ([], broken, True)

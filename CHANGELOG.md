@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- `nopeday --lang ko --help` shows the overview, like `nopeday --help`, instead of the help of `scan`.
+
 ## 0.2.0 (2026-12-23)
 
 Easier to use.

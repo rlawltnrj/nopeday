@@ -112,7 +112,12 @@ def spell_out(argv: list[str]) -> list[str]:
         return [*rest[:1], "--help"]
     if ID.fullmatch(first):
         return ["check", *argv]
-    return ["scan", *argv] if first.startswith("-") and first not in ("-h", "--help", "--version") else argv
+    if not first.startswith("-"):
+        return argv
+    for wish, option in (("-h", "--help"), ("--help", "--help"), ("--version", "--version")):
+        if wish in argv:  # also after --lang
+            return [option]
+    return ["scan", *argv]
 
 
 def arguments() -> Parser:

@@ -296,7 +296,11 @@ def _find(unit: str, deadline: float, depth: int | None = None) -> tuple[list[st
     said = re.findall(r"^find: '?(.+?)'?: ([^:\n]+)$", os.fsdecode(done.stderr), re.MULTILINE)
     denied = [path for path, why in said if why == "Permission denied"]
     # Files come and go while it searches. Anything else, such as a damaged disk, hides something.
-    broken = [path for path, why in said if why not in ("Permission denied", "No such file or directory")]
+    broken = [
+        path
+        for path, why in said
+        if why not in ("Permission denied", "No such file or directory") and path.startswith("/")
+    ]  # not "find: warning: ..."
     return paths, denied, broken + ([unit] if done.returncode < 0 else []), True  # < 0: it was killed
 
 
