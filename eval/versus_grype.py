@@ -7,6 +7,7 @@ Usage: python eval/versus_grype.py WORK_DIR IMAGE...
 
 import datetime as dt
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -16,7 +17,7 @@ from nopeday.net import Client
 
 work = Path(sys.argv[1]).resolve()
 (work / "db").mkdir(parents=True, exist_ok=True)
-client = Client()
+client = Client(token=os.environ.get("GITHUB_TOKEN"))  # without one, the hourly limit can hide new advisories
 known = {i.name: i for i in images.listed("docker", True)}
 
 
