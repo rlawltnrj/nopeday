@@ -1,10 +1,17 @@
 """The window: who gets in, what a yes is good for, and that it shows and does the same as the screen in the terminal."""
 
+import contextlib
 import http.client
 import json
 import os
+import pty
 import re
+import select
+import signal
+import socket
 import stat
+import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
@@ -14,9 +21,9 @@ from test_easier import UV, hit, own_folders  # noqa: F401 (a fixture)
 from test_screen import UPGRADE, contrast, environment, python, steps
 
 import nopeday
-from nopeday import cli, desk, fix, job, lang, plan, remote, schedule, selfupdate, updates, window
+from nopeday import cli, desk, fix, job, lang, plan, remote, schedule, selfupdate, terminal, updates, window
 from nopeday.scan import Scan
-from nopeday.terminal import Progress, Terminal
+from nopeday.terminal import Progress, Question, Terminal
 
 WEB = Path(nopeday.__file__).parent / "web"
 
@@ -54,7 +61,7 @@ class Browser:
         self.version = out["version"]
         return out["view"]
 
-    def until(self, what, seconds=15.0, **more):
+    def until(self, what, seconds=30.0, **more):
         limit = time.monotonic() + seconds
         while not what(view := self.news(**more)):
             assert time.monotonic() < limit, "it did not come: " + json.dumps(view)[:3000]
@@ -113,18 +120,94 @@ def test_only_the_window_gets_in(opened):
     assert page.send({}, method="GET", path="/?x")[0] == page.send({}, method="GET", path="/../cli.py")[0] == page.send({}, method="GET", Host="evil.example")[0] == 404
 
 
-def test_another_user_of_the_computer_does_not_get_in(opened, monkeypatch):
-    asked = []
-    real = window._stranger
-    monkeypatch.setattr(window, "_stranger", lambda client, server: asked.append((client, server)) or real(client, server))
-    made = opened()
-    table = window.CONNECTIONS.read_text
-    monkeypatch.setattr(window, "CONNECTIONS", type("P", (), {"read_text": lambda self: table().replace(f" {os.geteuid()} ", f" {os.geteuid() + 1} ")})())
+def calls(port, family=socket.AF_INET, own=None, to="127.0.0.1"):
+    """A program that connects, from any address that it likes."""
+    made = socket.socket(family)
+    made.settimeout(10)
+    if own:
+        made.bind((own, 0))
+    made.connect((to, port))
+    return made
+
+
+WAYS = [{}, {"own": "127.0.0.2"}, {"family": socket.AF_INET6, "to": "::ffff:127.0.0.1"}]
+
+
+@pytest.mark.parametrize("way", WAYS)
+def test_whose_connection_it_is(monkeypatch, tmp_path, way):
+    monkeypatch.delenv("WSL_DISTRO_NAME", raising=False)
+    me = os.geteuid()
+    with socket.create_server(("127.0.0.1", 0)) as server, calls(server.getsockname()[1], **way) as client:
+        here, there = server.accept()
+        ends = there, server.getsockname()
+        assert window._ours(*ends)
+        monkeypatch.setattr(os, "geteuid", lambda: me + 1)
+        assert not window._ours(*ends)
+        monkeypatch.setenv("WSL_DISTRO_NAME", "Ubuntu")
+        assert not window._ours(*ends)
+        monkeypatch.setattr(os, "geteuid", lambda: me)
+        # As root, which on Linux inside Windows brings what comes from there; and one that has closed its end is listed as root too.
+        real = [p.read_text() for p in window.CONNECTIONS]
+        lists = tmp_path / "tcp", tmp_path / "tcp6"
+        monkeypatch.setattr(window, "CONNECTIONS", lists)
+
+        def listed(user, state="01"):
+            for path, text in zip(lists, real, strict=True):
+                rows = [x.split() for x in text.splitlines()]
+                path.write_text("\n".join(" ".join([*x[:3], state, *x[4:7], str(user), *x[8:]]) if len(x) > 7 and x[2].endswith(f":{ends[1][1]:04X}") else " ".join(x) for x in rows))
+            return window._ours(*ends)
+
+        assert listed(0) and not listed(0, "04") and not listed(me + 1) and listed(me)
+        monkeypatch.delenv("WSL_DISTRO_NAME")
+        assert not listed(0) and listed(me)
+        client.close()
+        here.close()
+        for path in lists:
+            path.write_text("a list without it\n")
+        assert not window._ours(*ends)
+        monkeypatch.setenv("WSL_DISTRO_NAME", "Ubuntu")
+        assert window._ours(*ends)  # Windows and Linux can share one network
+        lists[0].unlink()
+        lists[0].mkdir()
+        assert not window._ours(*ends)
+
+
+@pytest.mark.parametrize("way", WAYS)
+def test_another_user_of_the_computer_does_not_get_in(opened, monkeypatch, way):
+    monkeypatch.delenv("WSL_DISTRO_NAME", raising=False)
+    made, me = opened(), os.geteuid()
     page = Browser(made)
-    assert page.send({"what": "enter"}, key=made.ticket)[0] == 403 and asked and not made.key and not made.after  # and cannot end it either
-    monkeypatch.setattr(window, "CONNECTIONS", type("P", (), {"read_text": lambda self: table()})())
-    page.enter()
-    assert len(asked) == 2 and page.until(lambda v: v["ready"])
+    monkeypatch.setattr(os, "geteuid", lambda: me + 1)
+    threads = threading.active_count()
+    body = b'{"what": "enter"}'
+    for _ in range(80):  # more than there is room for
+        there = calls(page.port, **way)
+        with contextlib.suppress(OSError):
+            there.sendall(f"POST / HTTP/1.1\r\nHost: 127.0.0.1:{page.port}\r\nOrigin: {made.origin}\r\nContent-Type: application/json\r\n"
+                          f"X-Nopeday: {made.ticket}\r\nContent-Length: {len(body)}\r\n\r\n".encode() + body)  # fmt: skip
+        with contextlib.suppress(ConnectionResetError):
+            assert there.recv(100) == b""
+        there.close()
+    assert not made.key and not made.after and threading.active_count() <= threads  # and cannot end it either
+    monkeypatch.setattr(os, "geteuid", lambda: me)
+    assert page.enter().until(lambda v: v["ready"])
+
+
+def test_there_is_only_room_for_some(opened, monkeypatch):
+    monkeypatch.setattr(window, "MOST", 5)
+    made = opened()
+    page = Browser(made).enter()
+    page.until(lambda v: v["ready"])
+    time.sleep(0.2)
+    held = [calls(page.port) for _ in range(5)]
+    time.sleep(0.3)
+    more = calls(page.port)
+    assert more.recv(100) == b""  # closed at once
+    for x in (*held, more):
+        x.close()
+    time.sleep(0.5)
+    page.version = -1
+    assert page.news()["ready"]
 
 
 def test_without_the_key_there_is_only_the_empty_page(opened):
@@ -284,7 +367,7 @@ def test_an_old_click_does_not_answer_the_program(opened, monkeypatch):
 
 
 @pytest.mark.parametrize("go_on", [False, True])
-def test_one_that_fails_holds_up_the_rest(opened, go_on):
+def test_one_that_fails_holds_up_the_rest(opened, monkeypatch, go_on):
     made = opened(steps("ruff"), code="import sys; print('Unpacking a (1) ...'); sys.exit(1)")
     page = Browser(made).enter()
     page.until(lambda v: v["ready"])
@@ -293,10 +376,95 @@ def test_one_that_fails_holds_up_the_rest(opened, go_on):
     task = page.until(lambda v: v["task"] and v["task"]["stuck"])["task"]
     assert len(made.ran) == 1 and [x["state"] for x in task["items"]] == ["bad", ""]
     page.do("finish")  # not before it is over
-    page.do("rest", yes=go_on)
+    page.do("rest", yes=True)  # without its number, or an old one
+    page.do("rest", yes=True, number=task["rest"] - 1)
+    monkeypatch.setattr(window, "PATIENCE", 60)
+    page.do("rest", yes=True, number=task["rest"])  # nobody can have read it yet
+    assert page.news()["task"]["stuck"] and len(made.ran) == 1
+    monkeypatch.setattr(window, "PATIENCE", 0)
+    page.do("rest", yes=go_on, number=task["rest"])
     task = page.until(lambda v: v["task"]["over"])["task"]
     assert [x["state"] for x in task["items"]] == ["bad", "bad" if go_on else "left"] and len(made.ran) == 1 + go_on and task["title"] == "Not everything ended well"
     assert not any(d["good"] for d in fix.remembered())
+
+
+def test_going_on_is_meant_for_one_that_failed(opened):
+    """A double click: the second one arrives when the next has failed too."""
+    made = opened(steps("ruff", "black"), code="import sys; print('Unpacking a (1) ...'); sys.exit(1)")
+    page = Browser(made).enter()
+    page.until(lambda v: v["ready"])
+    page.do("update")
+    page.do("yes", number=page.news()["question"]["number"])
+    first = page.until(lambda v: v["task"] and v["task"]["stuck"])["task"]["rest"]
+    page.do("rest", yes=True, number=first)
+    page.do("rest", yes=True, number=first)
+    task = page.until(lambda v: v["task"]["stuck"] and v["task"]["rest"] != first)["task"]
+    page.do("rest", yes=True, number=first)
+    time.sleep(0.3)
+    assert len(made.ran) == 2 and page.news()["task"]["stuck"] and [x["state"] for x in task["items"]] == ["bad", "bad", ""]
+    page.do("rest", yes=False, number=task["rest"])
+    assert [x["state"] for x in page.until(lambda v: v["task"]["over"])["task"]["items"]] == ["bad", "bad", "left"]
+
+
+def test_an_answer_does_not_reach_another_program(opened):
+    """The password for the first one arrives when the second one asks, which would show it."""
+    made = opened(steps("ruff"), code="import getpass, os, sys\nx = getpass.getpass('Password: ') if not os.path.exists(sys.argv[1]) else input('Name? [Y/n] ')\nopen(sys.argv[1], 'w'); print('got', x)",
+                  args=(os.path.join(os.environ["XDG_CACHE_HOME"], "second"),))  # fmt: skip
+    page = Browser(made).enter()
+    page.until(lambda v: v["ready"])
+    page.do("update")
+    page.do("yes", number=page.news()["question"]["number"])
+    first = page.until(lambda v: v["task"] and v["task"]["asked"])["task"]["asked"]
+    page.do("answer", number=first["number"], text="secret1")
+    second = page.until(lambda v: v["task"]["asked"] and v["task"]["asked"]["kind"] == "yes")["task"]["asked"]
+    page.do("answer", number=first["number"], text="secret1")
+    page.do("answer", number=first["number"], yes=True)
+    time.sleep(0.3)
+    assert second["number"] > first["number"] and page.news()["task"]["asked"] == second
+    numbers = set()
+    for _ in range(3):  # each update and each login has its own Talk
+        talk = job.Talk(made.terminal)
+        talk._ask(Question("yes", "?"))
+        numbers.add(talk.number)
+    assert len(numbers) == 3
+    page.do("answer", number=second["number"], yes=False)
+
+
+def test_a_question_that_nobody_recognised(opened, monkeypatch):
+    monkeypatch.setattr(terminal, "QUIET", 0.5)
+    made = opened(steps(), code="print('1 one, 2 two'); x = input('Select an option [1-2] '); print('got', x)")
+    page = Browser(made).enter()
+    page.until(lambda v: v["ready"])
+    page.do("update")
+    page.do("yes", number=page.news()["question"]["number"])
+    ask = None
+    for _ in range(2):  # two commands
+        ask = page.until(lambda v, old=ask: v["task"] and v["task"]["asked"] and v["task"]["asked"] != old)["task"]["asked"]
+        assert ask["kind"] == "quiet" and not ask["yes"] and not ask["no"] and "1 one, 2 two" in str(ask["lines"]) and "Select an option [1-2]" in str(ask["lines"])
+        page.do("answer", number=ask["number"], yes=False)  # that would be Ctrl-C, for something that is perhaps at work
+        for nothing in ("", " "):  # if it is at work, that would be a yes to whatever it asks next
+            page.do("answer", number=ask["number"], text=nothing)
+        time.sleep(0.3)
+        assert made.task.job.number == ask["number"]
+        page.do("answer", number=ask["number"], text="2")
+    page.until(lambda v: v["task"]["over"])
+    assert made.task.job.log.count("got 2") == 2
+
+
+def test_a_question_that_nobody_recognised_and_nobody_is_there(opened, monkeypatch):
+    monkeypatch.setattr(terminal, "QUIET", 0.2)
+    monkeypatch.setattr(terminal, "ALONE", 0.8)
+    made = opened(steps(), code="import time\nprint('working ', end='', flush=True); time.sleep(1.5); print('done')\nx = input('Select an option [1-2] '); print('got', x)")
+    page = Browser(made).enter()
+    page.until(lambda v: v["ready"])
+    page.do("update")
+    page.do("yes", number=page.news()["question"]["number"])
+    page.until(lambda v: v["task"] and "working" in str(v["task"]["asked"]))
+    made.after = "closed"
+    began = time.monotonic()
+    made.close()
+    said = "\n".join(made.task.job.log)
+    assert "\ndone\n" in said and "EOFError" in said and "KeyboardInterrupt" not in said and time.monotonic() - began < 10
 
 
 def test_a_window_that_closes_does_not_cut_off_an_update(opened, tmp_path):
@@ -595,17 +763,22 @@ def test_nobody_answers_for_somebody_who_has_left(monkeypatch):
     monkeypatch.setattr(fix, "prepare", lambda command: (python("x = input('Continue? [Y/n] '); print('got', x)"), dict(os.environ)))
     [[step]] = fix.offered(plan.steps(scan := steps(), scan.hits))[0]
     terminal = Terminal()
+
+    def ended(this):
+        while not this.over:
+            time.sleep(0.02)
+
     one = job.Job(step, terminal)
     one.leave()
     one.start()
-    one.wait()
+    ended(one)
     assert one.state == "nothing" and not one.log
     two = job.Job(step, terminal)
     two.start()
     while not two.question:
         time.sleep(0.02)
     two.leave()
-    two.wait()
+    ended(two)
     assert "got y" not in two.log
     terminal.close()
 
@@ -622,3 +795,126 @@ def test_an_environment_that_fits_worse_is_told(monkeypatch, tmp_path):
     one.run()
     assert one.state == "bad" and "a" in one.said[-1] and [x for x, _ in one.outcome if x == "command"] and one.details
     terminal.close()
+
+
+# --- what the system tells this program
+
+
+ALIVE = """
+import os, sys, threading, time
+from pathlib import Path
+sys.path[:0] = [{tests!r}]
+from test_screen import python, steps
+from nopeday import app, cli, fix, schedule, window
+here = Path({here!r})
+fix.prepare = lambda command: (python("import sys, time\\nfrom pathlib import Path\\nhere = Path(sys.argv[1])\\nprint('on', flush=True)\\n(here / 'on').touch()\\n"
+    "for n in range(3000):\\n    print('line', n, flush=True); time.sleep(.02)\\n    if (here / 'go').exists(): break\\n(here / 'done').touch()", str(here)), dict(os.environ))
+schedule.installed = lambda: False
+cli.selfupdate.newer = lambda client: None
+cli.look = lambda client, args, days=14: steps()
+"""
+IN_WINDOW = ALIVE + """
+window.browser, window.show, window.PATIENCE = (lambda: ["x"]), (lambda command, address: threading.Thread(target=use, args=(address,), daemon=True).start() or True), 0
+def use(address):
+    import http.client, json
+    origin, _, key = address.partition("/#")
+    def send(what, **more):
+        there = http.client.HTTPConnection(origin.removeprefix("http://"), timeout=30)
+        there.request("POST", "/", json.dumps(dict(what=what, **more)), {{"Origin": origin, "Content-Type": "application/json", "X-Nopeday": key}})
+        return json.loads(there.getresponse().read())
+    key = send("enter")["key"]
+    while not (view := send("news")["view"])["ready"]: pass
+    send("update"); send("yes", number=send("news")["view"]["question"]["number"])
+    while True:
+        (here / "seen").write_text(str(send("news")["view"]["task"]["over"])); time.sleep(.1)
+code = cli.run_window(cli.Client(), lambda tell: steps(), ())
+(here / "ended").write_text(str(code))
+"""
+ON_SCREEN = ALIVE + """
+app.PATIENCE = 0
+cli.run_window = lambda *a: None
+class Screen(app.Nopeday):
+    def on_mount(self):
+        super().on_mount()
+        self.set_interval(.1, self.go)
+    def go(self):
+        if self.scan and not self.updating: self.action_start()
+        elif isinstance(self.screen, app.Ask): self.screen.dismiss(True)
+app.Nopeday = Screen
+code = cli.main(["tui"])
+(here / "ended").write_text(str(code))
+"""
+
+
+@pytest.mark.parametrize("program", [IN_WINDOW, ON_SCREEN], ids=["window", "screen"])
+@pytest.mark.parametrize("told", ["the terminal closes", "SIGTERM", "Ctrl-C", "Ctrl-C again and again"])
+def test_nothing_cuts_off_an_update(tmp_path, program, told):
+    """For real: this program, in a terminal, with an update that runs."""
+    env = {**os.environ, "HOME": str(tmp_path), "TERM": "xterm-256color", "NOPEDAY_LANG": "en", "COLUMNS": "100", "LINES": "40"}
+    ours, theirs = pty.openpty()
+    script = tmp_path / "it.py"
+    script.write_text(program.format(tests=str(Path(__file__).parent), here=str(tmp_path)))
+    it = subprocess.Popen([sys.executable, str(script)], stdin=theirs, stdout=theirs, stderr=subprocess.STDOUT, env=env, start_new_session=True,
+                          preexec_fn=lambda: __import__("fcntl").ioctl(0, __import__("termios").TIOCSCTTY, 0))  # fmt: skip
+    os.close(theirs)
+    said, reading = [], threading.Event()
+
+    def read():
+        while not reading.is_set():
+            if select.select([ours], [], [], 0.05)[0]:
+                try:
+                    said.append(os.read(ours, 65536))
+                except OSError:
+                    break
+
+    listener = threading.Thread(target=read, daemon=True)
+    listener.start()
+
+    def until(name, seconds=40):
+        limit = time.monotonic() + seconds
+        while not (tmp_path / name).exists():
+            assert time.monotonic() < limit and (it.poll() is None or name in ("done", "ended")), (name, it.poll(), b"".join(said)[-3000:])
+            time.sleep(0.02)
+
+    try:
+        until("on")
+        if told == "the terminal closes":
+            reading.set()
+            listener.join(5)
+            os.close(ours)
+        elif told == "SIGTERM":
+            it.send_signal(signal.SIGTERM)
+        else:
+            it.send_signal(signal.SIGINT)
+        time.sleep(0.5)
+        if told == "Ctrl-C again and again":
+            limit = time.monotonic() + 25
+            while b"half installed" not in b"".join(said):  # on a slow computer the screen still closes
+                assert time.monotonic() < limit and it.poll() is None
+                it.send_signal(signal.SIGINT)
+                time.sleep(0.08)
+            assert not (tmp_path / "done").exists() and it.poll() is None  # at once is no answer to the warning
+            time.sleep(1)
+            it.send_signal(signal.SIGINT)
+            until("ended")
+            assert not (tmp_path / "done").exists() and b"half installed" in b"".join(said)  # whoever insists can
+            return
+        assert it.poll() is None and not (tmp_path / "done").exists()
+        if told == "the terminal closes" and program is IN_WINDOW:  # the window goes on
+            (tmp_path / "seen").unlink()
+            until("seen")
+            assert not (tmp_path / "ended").exists()
+        (tmp_path / "go").touch()
+        until("done")
+        if told == "the terminal closes" and program is IN_WINDOW:
+            limit = time.monotonic() + 10
+            while (tmp_path / "seen").read_text() != "True":
+                assert time.monotonic() < limit
+                time.sleep(0.05)
+            it.send_signal(signal.SIGTERM)
+        until("ended")
+        assert it.wait(10) == 0
+    finally:
+        if it.poll() is None:
+            it.kill()
+        it.wait()

@@ -36,6 +36,7 @@ from . import (
     words,
 )
 from . import scan as scanner
+from .hold import Hold
 from .lang import t
 from .net import OWN, Client, SourceError
 from .record import ID, Collector, Record, spelled
@@ -530,10 +531,11 @@ def run_app(client: Client, args: argparse.Namespace) -> int:
         wrong(t("The screen needs a terminal. In print: {command}", command="nopeday scan"))
     while True:
         screen = app.Nopeday(search, lambda: client.received, lambda s: code(s, s.hits), lambda: selfupdate.newer(client), update)
-        try:
-            ended = screen.run()
-        finally:
-            screen.close()
+        with Hold(screen.end_now, screen.end_now) as hold:
+            try:
+                ended = screen.run()
+            finally:
+                screen.close(hold)
         if screen.after != "again":
             break
         if not getattr(args, "lang", None):  # somebody has chosen another one on the screen
@@ -552,11 +554,12 @@ def run_window(client: Client, search: Any, update: tuple[str, ...]) -> int | No
     if not browser:
         return None
     shown = window.Window(search, lambda: client.received, lambda: selfupdate.newer(client), update)
-    say(t("nopeday opens its window. It ends when that is closed, or with Ctrl+C here."))
-    after = shown.run() if window.show(browser, shown.address) else "never"
-    if shown.working():
-        say(t("The window has closed, but the update is still running. Please wait."))
-    shown.close()
+    say(t("nopeday opens its window. It ends when that is closed, or with Ctrl+C here. Leave this terminal open until then."))
+    with Hold(shown.end_now) as hold:
+        after = shown.run() if window.show(browser, shown.address) else "never"
+        if shown.working():
+            say(t("The window has closed, but the update is still running. Please wait."))
+        shown.close(hold)
     if after == "never":
         say(t("No window came up, so it goes on here."))
         return None

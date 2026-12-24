@@ -515,7 +515,10 @@ def test_folders_are_meant_for_the_computer_it_began_with(monkeypatch):
             remote._now = Server(Target("shop"))
             self.search(print)
 
-        def close(self):
+        def end_now(self):
+            pass
+
+        def close(self, hold):
             remote._now = None
 
     monkeypatch.setattr(cli, "look", lambda client, args: seen.append(args.path))

@@ -21,11 +21,13 @@ Of particular interest:
 Updates can be started in the window and a password goes through it. It is a page that nopeday serves on 127.0.0.1, at a random port, as
 long as it is open.
 
-- The browser is started with a ticket that is good once and only for a program of the same user. If it comes twice, nopeday ends. For the
-  ticket the page gets a key, which goes with every request.
+- Every connection has to belong to a program of the same user; the system knows whose it is. Others are closed before anything is read. (Inside
+  WSL, what comes from Windows cannot be told apart by user.)
+- The browser is started with a ticket that is good once. If it comes twice, nopeday ends. For the ticket the page gets a key, which goes with
+  every request.
 - Every request has to name exactly this address as its host and its origin, and has to be JSON with a header of its own. Other pages cannot do that.
 - The page cannot say what runs. nopeday keeps the commands of a question, and the page only gives the number of that question. An answer
-  that comes earlier than 0.6 seconds after the question, or to an older one, is ignored.
+  that comes earlier than 0.6 seconds after the question, or to an older one, is ignored. No two questions have the same number.
 - Nothing is loaded from elsewhere, the page has no inline scripts, and what comes from outside is only put in as text.
 - It opens in a browser profile of its own, so extensions do not read along and no password is offered for saving.
 - It is not opened as root or over ssh.
