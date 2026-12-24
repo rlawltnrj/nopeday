@@ -229,7 +229,13 @@ class Desk:
         with contextlib.redirect_stdout(hidden):
             show_hidden(self.scan)
         titles = {"watch": t(TITLES["watch"]), "possible": t(TITLES["possible"]), "minor": t("No fix yet, and minor or not in use")}
-        kinds = [(title, sorted({f"{h.ids[0]}  {h.finding.what} {h.finding.version}" for h in self.scan.hits if h.tier == k})) for k, title in titles.items()]
+        wanted = self.sought.casefold().split()
+
+        def name(ids: tuple[str, ...] | list[str]) -> str:
+            """One hole can have several numbers. Whoever looks for another one has to find it too."""
+            return ", ".join([ids[0], *(i for i in ids[1:] if any(w in i.casefold() for w in wanted))])
+
+        kinds = [(title, sorted({f"{name(h.ids)}  {h.finding.what} {h.finding.version}" for h in self.scan.hits if h.tier == k})) for k, title in titles.items()]
         gaps = list(dict.fromkeys([*self.incomplete, *self.scan.gaps, *self.scan.lasting]))
         out = [(t("Result of the last updates"), self.results), (t("Worth knowing"), self.scan.notes + hidden.getvalue().splitlines()),
                (t("What could not be checked"), gaps), *(kinds if self.detailed or self.sought else [])]  # fmt: skip

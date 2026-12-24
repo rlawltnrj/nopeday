@@ -39,6 +39,8 @@ for line in jobs:
     termios.tcdrain(1)
     ended.write(json.dumps(code) + "\\n")
 """
+QUIET = 60  # seconds without a word after which it may wait for an answer to a question that was not recognised here
+ALONE = 600  # the same when nobody is there who could answer
 _CONTROL = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[ -/]*[0-Z\\^-~])")
 
 
@@ -100,6 +102,17 @@ class Terminal:
         """Ctrl-C."""
         self.type("\x03")
 
+    def decline(self, progress: Progress, idle: float) -> bool:
+        """Nobody is there who could answer. What it asks gets the answer that changes nothing. If it has only been quiet for long, it may
+        wait for something that was not recognised, or be at work. So it is not interrupted, but told that nothing more will be typed
+        (Ctrl-D): that ends the waiting, and whoever is at work does not notice."""
+        question = progress.question(idle, *self.modes())
+        if not question or question.kind == "quiet" and idle < ALONE:
+            return False
+        self.type({"file": "n\n", "quiet": "\x04"}.get(question.kind, "\x03"))
+        progress.tail = ""
+        return True
+
     def finish(self) -> None:
         """Without a screen, which must have failed: an update is not cut off in the middle. It only gets the answers that
         change nothing."""
@@ -108,9 +121,8 @@ class Terminal:
             if text := self.read():
                 progress.feed(text)
                 heard = time.monotonic()
-            elif asked := progress.question(time.monotonic() - heard, *self.modes()):
-                self.type("n\n" if asked.kind == "file" else "\x03")
-                progress.tail, heard = "", time.monotonic()
+            elif self.decline(progress, time.monotonic() - heard):
+                heard = time.monotonic()
             time.sleep(0.1)
 
     def close(self) -> None:
@@ -124,7 +136,7 @@ class Terminal:
 
 @dataclass
 class Question:
-    kind: str  # "secret", "yes" (yes or no), "file" (a settings file somebody changed), "host" (ssh: is this the server?) or "text"
+    kind: str  # "secret", "yes" (yes or no), "file" (a settings file somebody changed), "host" (ssh: is this the server?), "text", or "quiet" (perhaps none)
     text: str
 
 
@@ -269,8 +281,9 @@ class Progress:
         text = _last(self.tail).strip()
         if not echo and idle >= 0 and (whole_lines or text and idle >= 0.3 and (_SECRET.search(text) or not any(self.lines))):
             return Question("secret", text)
+        quiet = Question("quiet", self.last_line()) if idle > QUIET else None
         if not text or idle < 0.3:
-            return None
+            return quiet
         if re.search(r"\(Y/I/N/O/D/Z\) \[default=N\] \?$", text):
             return Question("file", text)
         if re.search(r"\(yes/no(/\[fingerprint\])?\)\? ?$", text) and any("authenticity of host" in x for x in self.lines[-8:]):
@@ -280,7 +293,7 @@ class Progress:
         if idle > 3 and re.search(r"\?$|\[More\]$|press (enter|return|any key)", text, re.I):
             return Question("text", text)
         # Some programs end a line with a colon and then work for a while.
-        return Question("text", text) if idle > 15 and text.endswith((":", ">")) and "nvironment" not in text else None
+        return Question("text", text) if idle > 15 and text.endswith((":", ">")) and "nvironment" not in text else quiet
 
     def rejected(self) -> bool:
         """Was the last password wrong?"""

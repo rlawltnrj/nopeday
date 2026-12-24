@@ -236,17 +236,37 @@ def test_what_is_new_today_is_known_today():
 def test_changes_that_cannot_be_read_come_next_time():
     client = Fake({}, {"npm": zipped(osv("GHSA-1", "npm", "demo", [{"introduced": "0"}, {"fixed": "1"}]))})
     known(client, "demo")
-    fresh = osv("MAL-5", "npm", "fresh", [{"introduced": "0"}, {"fixed": "9"}])
+    fresh = osv("MAL-5", "npm", "fresh", [{"introduced": "0"}, {"fixed": "9"}], modified="2030-01-02T00:00:00Z")
     client.changes["npm"] = {"MAL-5": SourceError("down"), "MAL-6": fresh | {"id": "MAL-6"}, "MAL-7": b"{", "MAL-8": fresh}  # the last one is somebody else's
     found, warning = known(client, "demo", "fresh")
-    assert found == {"demo": [("GHSA-1", "1")], "fresh": [("MAL-6", "9")]} and "1 new or changed entries" in warning
-    client.changes["npm"]["MAL-5"] = fresh
+    assert found == {"demo": [("GHSA-1", "1")], "fresh": [("MAL-6", "9")]} and "3 new or changed entries" in warning
+    client.changes["npm"] = {"MAL-5": fresh, "MAL-6": fresh | {"id": "MAL-6"}}
     client.log.clear()
     archive.prepare(client, "npm")  # at once, not in an hour
     assert [u.split("/npm/")[1] for u in client.log] == ["modified_id.csv", "MAL-5.json"]
     assert known(client, "fresh") == ({"fresh": [("MAL-5", "9"), ("MAL-6", "9")]}, "")
     client.changes["npm"] = {f"MAL-{n}": SourceError("down") for n in range(10, 410)}
     assert "400 new" in known(client, "fresh")[1] and len(client.log) < 100  # it does not wait for each one
+
+
+@pytest.mark.parametrize("bad", [b"{", b"[]", b"null", b"", {"id": "GHSA-1"}, {"id": "GHSA-2"}, {"modified": "2030-01-01T00:00:00Z"}, {"affected": 5}, {"affected": [[]]}])
+def test_a_damaged_or_old_answer_removes_nothing(bad):
+    """The list of changes says that there is something new, but the answer is not that: what is known stays, and it is asked again."""
+    first = osv("GHSA-1", "npm", "demo", [{"introduced": "0"}, {"fixed": "1"}], modified="2030-01-01T00:00:00Z")
+    client = Fake({}, {"npm": zipped(first)})
+    assert known(client, "demo") == ({"demo": [("GHSA-1", "1")]}, "")
+    second = osv("GHSA-1", "npm", "demo", [{"introduced": "0"}, {"fixed": "2"}], modified="2030-01-02T00:00:00Z")
+    if isinstance(bad, dict):
+        bad = json.dumps(bad if set(bad) == {"id"} and bad["id"] == "GHSA-1" else second | bad).encode()
+    client.changes["npm"] = {"GHSA-1": bad}  # listed with the time of the second one
+    for _ in range(2):
+        found, warning = known(client, "demo")
+        assert found == {"demo": [("GHSA-1", "1")]} and "1 new or changed entries" in warning
+        assert [u.split("/npm/")[1] for u in client.log] == ["modified_id.csv", "GHSA-1.json", "GHSA-1.json"]
+    client.changes["npm"] = {"GHSA-1": second}
+    assert known(client, "demo") == ({"demo": [("GHSA-1", "2")]}, "")
+    client.changes["npm"] = {"GHSA-1": second | {"withdrawn": "2030-01-03T00:00:00Z", "modified": "2030-01-03T00:00:00Z"}}
+    assert known(client, "demo") == ({"demo": []}, "")  # and one that is withdrawn does go
 
 
 def test_github_fills_what_an_old_list_lacks(tmp_path):

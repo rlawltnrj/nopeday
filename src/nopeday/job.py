@@ -8,6 +8,7 @@ that there is one place that decides when a command runs and which answer goes t
 from __future__ import annotations
 
 import contextvars
+import itertools
 import os
 import shlex
 import threading
@@ -19,6 +20,8 @@ from .lang import t
 from .plan import Step
 from .terminal import Progress, Question, Terminal
 
+_NUMBERS = itertools.count(1)  # of questions: no two in this program have the same, whichever update or login asks
+
 
 @dataclass(frozen=True)
 class Asked:
@@ -27,7 +30,7 @@ class Asked:
     title: str
     lines: list[tuple[str, str]]  # (style, text)
     kind: str
-    no: str
+    no: str  # "": it cannot be refused
     yes: str = ""  # without it, something has to be typed
     calm: str = "no"  # the answer that changes less
 
@@ -70,15 +73,16 @@ class Talk:
                 known = len(self.progress.lines)
                 self.progress.feed(text)
                 self.log += self.progress.lines[known:]
-            question = self.progress.question(time.monotonic() - self.heard, *self.terminal.modes()) if self.terminal.running else None
-            if question and self.left:
-                self.terminal.type("n\n" if question.kind == "file" else "\x03")
-                self.progress.tail, self.heard, question = "", time.monotonic(), None
+            idle, question = time.monotonic() - self.heard, None
+            if self.terminal.running and self.left:
+                self.heard = time.monotonic() if self.terminal.decline(self.progress, idle) else self.heard
+            elif self.terminal.running:
+                question = self.progress.question(idle, *self.terminal.modes())
             self._ask(question)
 
     def _ask(self, question: Question | None) -> None:
         if question != self.question:
-            self.question, self.asked_at, self.number = question, time.monotonic(), self.number + 1
+            self.question, self.asked_at, self.number = question, time.monotonic(), next(_NUMBERS)
 
     # --- questions and answers
 
@@ -108,29 +112,39 @@ class Talk:
             return Asked(t("Somebody changed a settings file that also has a new version. Keep yours?"), lines + more, "file",
                          t("Take the new one"), t("Keep mine"), "yes")  # fmt: skip
         lines += [("dim", said) for said in self.progress.lines[-12:]]
+        if question.kind == "quiet":
+            lines += [("command", question.text)] if self.progress.tail.strip() else []
+            lines.append(("", t("It may still be at work: then just wait. If it asks something, type the answer here.")))
+            return Asked(t("It has said nothing for a while. Does it wait for an answer?"), lines, "quiet", "")
         return Asked(t("The program asks:"), lines + more, "text", t("Stop here"))
 
-    def reply(self, yes: bool) -> None:
-        """To a question with two answers, or "stop here" instead of an answer."""
+    # number: the question that somebody has seen. Meanwhile there may be another one, perhaps of another program.
+
+    def reply(self, number: int, yes: bool, patience: float = 0.0) -> None:
+        """To a question with two answers, or "stop here" instead of an answer. patience: seconds in which nobody can have read it."""
         with self._lock:
-            kind = self.question.kind if self.question else ""
+            kind = self.question.kind if self.question and number == self.number else ""
+            if kind != "secret" and time.monotonic() - self.asked_at < patience:
+                return
             if kind == "file":
                 self._send("n" if yes else "y")
             elif kind in ("yes", "host"):
                 self.declined = not yes
                 self._send(("yes" if yes else "no") if kind == "host" else "y" if yes else "n")
-            elif kind and not yes:
+            elif kind and kind != "quiet" and not yes:
                 self.declined = True
                 self.terminal.interrupt()
                 self._ask(None)
 
-    def type(self, text: str) -> None:
+    def type(self, number: int, text: str) -> None:
         """An answer that somebody has typed."""
         with self._lock:
-            if not self.question or self.question.kind not in ("secret", "text"):
+            if not self.question or number != self.number or self.question.kind not in ("secret", "text", "quiet"):
                 return
             if self.question.kind == "secret" and (not text or self.terminal.modes()[0]):
                 return  # nothing was typed, or it would now be shown to whatever came after the question
+            if self.question.kind == "quiet" and not text.strip():
+                return  # if it is only at work, an Enter would wait there and say yes to the next question
             self._send(text)
 
     def _send(self, text: str) -> None:
@@ -158,10 +172,6 @@ class Job(Talk):
     def start(self) -> None:
         # Not cut off when the rest of the program ends: see `leave`.
         threading.Thread(target=contextvars.copy_context().run, args=(self.run,), daemon=True).start()
-
-    def wait(self) -> None:
-        while not self.over:
-            time.sleep(0.05)
 
     # --- the work
 
