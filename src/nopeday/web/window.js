@@ -264,7 +264,7 @@ function question(q) {
 const saying = (lines) => lines.map(([style, text]) => (style === "command" ? make("span", "command", text) : make("p", "said " + style, text)));
 function asks(q) {
   const box = make("div", "asks", make("b", "", q.title), ...saying(q.lines)), answer = (yes) => act("answer", { number: q.number, yes });
-  const no = press("button", () => answer(false), q.no), buttons = make("div", "buttons", no);
+  const no = q.no ? press("button", () => answer(false), q.no) : null, buttons = make("div", "buttons", no);
   if (q.yes) {
     const yes = late(press("button main", () => answer(true), q.yes)); late(no);
     buttons.append(yes);
@@ -281,7 +281,7 @@ function asks(q) {
   return box;
 }
 function drawTask(task) {
-  if (changed("sheet", task.items, task.stuck, task.over, Boolean(task.asked), task.asked && task.asked.number, showLog)) {
+  if (changed("sheet", task.items, task.stuck && task.rest, task.over, Boolean(task.asked), task.asked && task.asked.number, showLog)) {
     const item = (x) => make("div", "item " + (x.state === "now" ? "now" : x.state ? "" : "later"),
       x.state === "now" ? make("span", "ring") : make("span", "sign " + ({ good: "green", bad: "amber", nothing: "amber" }[x.state] || "none"), x.state === "good" ? sign("check") : x.state === "bad" || x.state === "nothing" ? "!" : ""),
       make("div", "words", make("b", "", x.name), ...(x.state === "now" ? [progress()] : saying(x.outcome))));
@@ -290,14 +290,15 @@ function drawTask(task) {
     if (showLog && !task.over) inside.push(log);
     const buttons = [];
     if (!task.over && !task.stuck) buttons.push(press("button", () => { showLog = !showLog; drawTask(task); }, showLog ? texts.nolog : texts.log), press("button", () => stop(task), texts.stop));
-    if (task.stuck) buttons.push(press("button", () => act("rest", { yes: false }), task.no), press("button main", () => act("rest", { yes: true }), task.yes));
+    if (task.stuck) buttons.push(press("button", () => act("rest", { number: task.rest, yes: false }), task.no), late(press("button main", () => act("rest", { number: task.rest, yes: true }), task.yes)));
     if (task.over) buttons.push(press("button main", () => { showLog = false; act("finish"); }, task.button));
     fill(task.title, inside, buttons); drawn.log = "";
     if (task.over || task.stuck) $("sheet").querySelector(".buttons .button").focus();
   }
   const bar = $("sheet").querySelector(".line"), log = $("sheet").querySelector(".log");
   if (bar) {
-    bar.classList.toggle("open", task.share === null && !task.asked); bar.classList.toggle("off", Boolean(task.asked)); bar.firstChild.style.width = task.share === null ? "" : `${Math.round(100 * task.share)}%`;
+    const waits = Boolean(task.asked) && task.asked.kind !== "quiet";  // a quiet one may be at work
+    bar.classList.toggle("open", task.share === null && !waits); bar.classList.toggle("off", waits); bar.firstChild.style.width = task.share === null ? "" : `${Math.round(100 * task.share)}%`;
     bar.previousSibling.textContent = task.doing; bar.nextSibling.textContent = task.now;
   }
   if (log && changed("log", task.log)) { const below = log.scrollHeight - log.scrollTop - log.clientHeight < 40; log.textContent = task.log.join("\n"); if (below) log.scrollTop = log.scrollHeight; }

@@ -259,9 +259,10 @@ def _with_nvm(root: str, old: str, needed: str, kept: str, needs: str) -> Update
             return replace(update, notes=(t("(new terminals still use {old}, because these programs are only there: {names}. To take them along: {command})",
                                             old=old, names=", ".join(missing), command=command), *update.notes))  # fmt: skip
         return replace(update, run=(switch,), notes=(t("(so that new terminals use it)"), *update.notes))
-    lts, moves = default.startswith("lts/"), last in ("node", "stable", kept, f"v{kept}")  # what this installation can change by itself
+    lts, moves = default.startswith("lts/"), last in ("node", "stable", kept, f"v{kept}")  # what this installation changes by itself
+    may = moves or bool(re.fullmatch(r"v?\d+\.\d+", last)) and last.removeprefix("v").startswith(f"{kept}.")  # 24.1: if the new one is a 24.1 too
     run, notes, install = [], [], update.run[0]
-    if now and (lts or moves and there[now]):
+    if now and (lts or may and there[now]):
         run.append(("nvm", "alias", "default", now))
     if own and now in ("", old) and not any(own.values()):  # a linked one is somebody's project, whose scripts would run
         install += (f"--reinstall-packages-from={old}",)

@@ -33,10 +33,11 @@ URL, CHANGES, RECORD = BASE + "all.zip", BASE + "modified_id.csv", BASE + "{}.js
 FILES = {"npm": "npm", "pypi": "PyPI", "composer": "Packagist", "maven": "Maven", "rubygems": "RubyGems",
          "wordpress": "WordPress", "runtime": "Bitnami"}  # fmt: skip
 T, Changes = TypeVar("T"), tuple[list[tuple[str, str]], set[str]]
+Entries = list[tuple[str, dict[str, Any]]]  # (package, entry)
 MANY = 4000  # changes; beyond that, the whole archive is quicker
 MAX_ZIP = 1_500_000_000
 MAX_ENTRY = 20_000_000
-FORMAT = 4
+FORMAT = 5  # another number: everything is downloaded once more
 
 
 def _slim(data: dict[str, Any]) -> Iterator[tuple[str, dict[str, Any]]]:
@@ -170,22 +171,34 @@ def _changes(client: Client, ecosystem: str, path: Path) -> Changes | None:
     return None if len(changed) > MANY or len(gone) > max(50, len(known) // 50) else (changed, gone)
 
 
+def _read(raw: bytes, ident: str, moment: str) -> Entries:
+    """The entries of one record. ValueError if this is not the record that the list of changes speaks of: then what was known before is
+    better, and it is fetched again next time."""
+    try:
+        data = json.loads(raw) if len(raw) <= MAX_ENTRY else {}
+        if data["id"] != ident or _moment(str(data["modified"])) < moment:
+            raise ValueError("another record, or an older one")
+        return list(_slim(data))
+    except (KeyError, TypeError, AttributeError, RecursionError) as exc:
+        raise ValueError("no record") from exc
+
+
 def _catch_up(client: Client, ecosystem: str, path: Path, new: Path, changes: Changes) -> int:
     """Makes the database what a new download would be. Returns how many records could not be read; those come next time."""
     changed, gone = changes
     lost: list[str] = []
 
-    def load(item: tuple[str, str]) -> tuple[str, str, bytes] | None:
+    def load(item: tuple[str, str]) -> tuple[str, str, Entries] | None:
         ident, moment = item
         for _ in range(2 if re.fullmatch(r"\w[\w.-]*", ident, re.ASCII) else 0):
             if len(lost) > 20:  # it does not answer any more
                 break
             try:
                 raw = client.fetch(RECORD.format(FILES[ecosystem], ident), ttl=0, timeout=30)
-            except SourceError:
+                if raw is not None:
+                    return ident, moment, _read(raw, ident, moment)
+            except (SourceError, ValueError):
                 continue
-            if raw is not None:
-                return ident, moment, raw
         lost.append(ident)
         return None
 
@@ -197,12 +210,7 @@ def _catch_up(client: Client, ecosystem: str, path: Path, new: Path, changes: Ch
         for ident in gone:
             db.execute("DELETE FROM entries WHERE id = ?", (ident,))
             db.execute("DELETE FROM records WHERE id = ?", (ident,))
-        for ident, moment, raw in got:
-            try:
-                data = json.loads(raw) if len(raw) <= MAX_ENTRY else {}
-                found = list(_slim(data)) if data["id"] == ident else []
-            except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
-                found = []
+        for ident, moment, found in got:
             db.execute("DELETE FROM entries WHERE id = ?", (ident,))
             _put(db, ident, moment, found)
         db.commit()

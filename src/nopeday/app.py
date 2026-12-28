@@ -39,6 +39,7 @@ from textual.widgets.option_list import Option
 from . import __version__, fix, judge, plan, remote, schedule, theme, words
 from . import page as report_page
 from .desk import Desk, choice, keep_choice, line
+from .hold import Hold
 from .job import Job, restart_needed
 from .lang import LANGUAGES, language, t
 from .plan import Step
@@ -375,7 +376,8 @@ class Update(Window):
         self.job = Job(step, terminal)
         self.step, self.called, self.terminal, self.detailed = step, name, terminal, detailed
         self.following, self.go_on = following, False  # what comes next in the list, and whether somebody wants it now
-        self.question: Question | None = None  # the one that is shown
+        self.question: Question | None = None  # the one that is shown, and its number
+        self.number = 0
         self.logged = 0  # lines of the log that are shown
         self.over = self.stopping = False
 
@@ -414,8 +416,10 @@ class Update(Window):
         self.job.start()
 
     def too_early(self, event: events.InputEvent) -> bool:
-        if not self.question or isinstance(event, events.Key) and event.key == "ctrl+c":
+        if not self.question and not self.over or isinstance(event, events.Key) and event.key == "ctrl+c":
             return False
+        if not self.question:  # the end can offer to go on although this one has failed
+            return super().too_early(event)
         if self.question.kind == "secret":  # what is typed goes into the field, but an old Enter is no answer
             return super().too_early(event) and isinstance(event, events.Key) and event.key == "enter"
         return super().too_early(event)
@@ -437,6 +441,7 @@ class Update(Window):
         self.query_one("#show").display = not more or self.app.size.width >= WIDE or self.query_one("#log").display  # there is no room for three
         self.query_one("#leave", Button).label = t("Stop here") if self.batch and more else t("Back to the list")
         self.query_one("#next" if more and good else "#leave").focus()
+        self.seen()
 
     def what_came(self) -> Page:
         page = Page()
@@ -458,7 +463,7 @@ class Update(Window):
         if self.over:
             return
         job = self.job
-        self.show(job.question)
+        self.show(job.question, job.number)
         log = self.query_one(RichLog)
         while self.logged < len(job.log):
             said = clean(job.log[self.logged])
@@ -490,10 +495,10 @@ class Update(Window):
         bar.update(total=100 if share is not None else None, progress=100 * (share or 0))
         self.query_one("#now", Static).update(Text(line(job.now(self.detailed))[:200], Page.colours.soft, no_wrap=True, overflow="ellipsis"))
 
-    def show(self, question: Question | None) -> None:
-        if question == self.question:
+    def show(self, question: Question | None, number: int = 0) -> None:
+        if question == self.question and (not question or number == self.number):
             return
-        self.question = question
+        self.question, self.number = question, number
         box, field = self.query_one("#question"), self.query_one("#answer", Input)
         box.display = question is not None
         field.value = ""
@@ -510,7 +515,7 @@ class Update(Window):
         self.query_one("#asked", Static).update(page)
         field.display, field.password = not asked.yes, asked.kind == "secret"
         no, yes = self.query_one("#q-no", Button), self.query_one("#q-yes", Button)
-        yes.display, no.label, yes.label = bool(asked.yes), asked.no, asked.yes
+        yes.display, no.display, no.label, yes.label = bool(asked.yes), bool(asked.no), asked.no, asked.yes
         (field if not asked.yes else yes if asked.calm == "yes" else no).focus()
         self.seen()
 
@@ -520,14 +525,14 @@ class Update(Window):
         """To a question with two buttons, or "stop here" instead of an answer."""
         if self.question and self.question.kind in ("yes", "file") and not self.shown():
             return
-        self.job.reply(yes)
+        self.job.reply(self.number, yes)
         self.show(None)
 
     @on(Input.Submitted, "#answer")
     def answered(self, event: Input.Submitted) -> None:
         text, event.input.value = event.value, ""
-        self.job.type(text)
-        self.show(self.job.question)
+        self.job.type(self.number, text)
+        self.show(self.job.question, self.job.number)
 
     # --- keys and buttons
 
@@ -549,7 +554,7 @@ class Update(Window):
     def action_no(self) -> None:
         if self.over:
             self.dismiss(self.job.state)
-        elif self.question and self.question.kind != "file":
+        elif self.question and self.question.kind not in ("file", "quiet"):
             self.reply(False)
 
     def action_log(self) -> None:
@@ -788,6 +793,8 @@ class Nopeday(Desk, App[int]):
         self.stages: list[str] = []
         self.job: Job | None = None  # the update that runs
         self.busy = self.updating = False
+        self.loop: asyncio.AbstractEventLoop | None = None
+        self.ending = False
         self.searching: threading.Thread | None = None
         self.started = 0.0
         self.terminal: Terminal | None = None
@@ -832,6 +839,8 @@ class Nopeday(Desk, App[int]):
         self.set_interval(0.1, self.tick)
         self.set_interval(60, self.age)
         self.loop, self.context = asyncio.get_running_loop(), contextvars.copy_context()
+        if self.ending:
+            self.exit(None)
         self.action_again()
 
     def on_resize(self) -> None:
@@ -1483,13 +1492,20 @@ class Nopeday(Desk, App[int]):
         if len(self.screen_stack) == 1 and not self.updating:
             self.exit(self.code(self.scan) if self.scan else 130)
 
-    def close(self) -> None:
+    def end_now(self) -> None:
+        """At any moment: a signal, or the terminal has closed."""
+        self.ending = True
+        if self.loop:
+            with contextlib.suppress(RuntimeError):  # it has ended already
+                self.loop.call_soon_threadsafe(self.exit, None)
+
+    def close(self, hold: Hold | None = None) -> None:
         """After the screen: mostly nothing runs any more."""
         remote.use(None)
-        if self.job and not self.job.over:
-            self.job.leave()
+        if (job := self.job) and not job.over:
+            job.leave()
             say(t("The screen has closed, but the update is still running. Please wait."))
-            self.job.wait()
+            (hold or Hold()).wait(lambda: job.over, job.terminal.interrupt)
         if self.terminal:
             self.terminal.close()
 

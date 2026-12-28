@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.3.1 (2026-12-24)
+
+Fixes from an independent review of 0.3.0. Please update.
+
+- The window: another user of the same computer could get past the check of whose connection it is (by calling from 127.0.0.2, or in the way of
+  IPv6) and, being faster than the browser with the ticket, get into the window. Now every connection has to belong to the same user, or it is
+  closed before a word of it is read. Connections of others also take no threads any more. Only computers with several users were concerned.
+- Closing the terminal in which nopeday was started, or ending nopeday, could cut off an update in the middle. Now the window goes on without
+  that terminal, and an update that runs is always seen to its end. Ctrl-C twice still stops it, after a warning.
+- An answer, also a password, that arrives late is no answer to the question of another program.
+- "Go on with the rest" after an update that failed is only good for this one: a double click could also have said it for the next that fails.
+- A program that asks something nopeday does not recognise can be answered now: after a minute without a word there is a field for it. Before, such an
+  update waited forever, also after the window was closed.
+- A damaged or outdated answer of OSV for one vulnerability removed what was known about it until its next change. Now what was known stays, it
+  is said, and it is fetched again next time. The first scan with this version downloads the lists once more (up to 350 MB), so that nothing is missing.
+- nvm: with a default like `24.1`, new terminals could change to the new Node.js before the programs of `npm install -g` were there.
+- A vulnerability with several numbers is found by each of them, also in "Good to know".
+
 ## 0.3.0 (2026-12-23)
 
 A window for everybody, and your servers.

@@ -617,7 +617,8 @@ WAIT = " (the old one stays the default until a second look)"
     ("v24.1.0", "", "", "semver linked->", "nvm install 24" + WAIT), ("24", "", "", "linked->", PIN + "nvm install 24" + WAIT),
     ("v22.5.0", "", "", "semver", "nvm install 24"),  # another one, which stays as it is
     ("22.5", "", "", "semver", "nvm install 24"), ("work", "22.5", "", "semver", "nvm install 24"),
-    ("24.1", "", "", "", "nvm install 24 && nvm alias default 24"), ("24.1", "", "", "semver", CARRY + WAIT),
+    ("24.1", "", "", "", "nvm install 24 && nvm alias default 24"), ("24.1", "", "", "semver", PIN + CARRY + WAIT),  # the new one can be a 24.1 too
+    ("v24.1", "", "", "linked->", PIN + "nvm install 24" + WAIT), ("work", "24.1", "", "semver", PIN + CARRY + WAIT),
     ("work", "v24.1.0", "", "", "nvm install 24 && nvm alias default 24"), ("work", "v24.1.0", "", "semver", CARRY + WAIT),
     ("v24", "", "", "", "nvm install 24"), ("stable", "", "", "", "nvm install 24"),
     ("v23.9.9", "", "", "", "nvm install 24 && nvm alias default 24"),  # one that has gone

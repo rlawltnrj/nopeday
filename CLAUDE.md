@@ -12,7 +12,7 @@ security team, so every sentence it prints must be understandable without one.
 - `updates.py` which command updates what · `plan.py` the steps, in order · `fix.py` runs them · `ignore.py` what is left out
 - `window.py` + `web/` the window (a page for the browser of the user, no framework) · `app.py` the same in the terminal (Textual) · `theme.py` its colours
 - `desk.py` what both of them know and decide · `job.py` one update or login while it runs · `terminal.py` the terminal in which that happens, and what its
-  output means · `words.py` the short view · `selfupdate.py` a newer nopeday
+  output means · `hold.py` why a signal does not cut off an update · `words.py` the short view · `selfupdate.py` a newer nopeday
 - `remote.py` a server over ssh: which functions run there (`asks`), and what may come back (`decode`)
 - `report.py` output for people · `page.py` the HTML report (no scripts, everything through `e`) · `lang.py` + `languages/*.json` translations · `advise.py` checks AI advice
 
@@ -51,7 +51,9 @@ security team, so every sentence it prints must be understandable without one.
 11. A colour never says anything alone. Colours come from `theme.py` in the terminal (`Page` translates "red", "dim", ...) and from the variables of
     `web/style.css` in the window. Tests measure that everything can be read, and that every language fits into 80 x 24. The parts of Textual have IDs
     of their own (`bar`, `percentage`). In `web/window.js`, text goes in with `textContent` only.
-12. The databases of `archive.py` have to be what a new download would be. OSV's list of changes decides that; what could not be fetched is said
-    and tried again next time.
+12. The databases of `archive.py` have to be what a new download would be. OSV's list of changes decides that; what could not be fetched, or is not
+    the record that this list speaks of, is said and tried again next time, and until then what was known stays.
+13. While a program of an update runs, this program must not end: the terminal in which it runs would go with it. Whatever starts updates runs inside
+    `hold.Hold`. An answer names the number of the question it is for, and `job.py` compares it while it holds the lock.
 
 `.venv/bin/ruff check . && .venv/bin/pytest -q`

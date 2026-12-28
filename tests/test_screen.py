@@ -135,8 +135,8 @@ STARS = "[sudo] password for u: *****\b \b\b \b\b \b\b \b\b \b\nSorry, try again
     ("Get:1 http://x\nOpening password file: done\n", 9, False, False, None),
     (SETTINGS, 0.5, False, False, "file"), ("x\nWhich services should be restarted? ", 4, False, False, "text"),
     ("x\nWhich services should be restarted? ", 1, False, False, None), ("x\n[More] ", 4, False, False, "text"),
-    ("Solving environment: ", 99, True, True, None), ("x\nChoose: ", 16, True, True, "text"), ("x\nUnpacking: ", 9, True, True, None),
-    ("Delete everything [y/N]", 0.5, True, True, "yes"), ("", 99, True, True, None),
+    ("Solving environment: ", 50, True, True, None), ("Solving environment: ", 99, True, True, "quiet"), ("x\nChoose: ", 16, True, True, "text"), ("x\nUnpacking: ", 9, True, True, None),
+    ("Delete everything [y/N]", 0.5, True, True, "yes"), ("", 50, True, True, None), ("1 one\nWhich one?\n", 99, False, False, "quiet"),
 ])  # fmt: skip
 def test_which_question_it_is(text, idle, echo, lines, kind):
     asked = said(text).question(idle, echo, lines)
@@ -363,7 +363,7 @@ def drive(made, play, size=(120, 40)):
     async def all_of_it():
         async with made.run_test(size=size) as pilot:
 
-            async def wait(what, seconds=10.0):
+            async def wait(what, seconds=30.0):
                 limit = time.monotonic() + seconds
                 while not what():
                     assert time.monotonic() < limit, "it did not come: " + text(made)

@@ -6,7 +6,7 @@ computer, no program that tries ports.
 - It listens on 127.0.0.1 only, at a port that the system chooses, for as long as the window is open.
 - The window brings a ticket that is good once, and gets a key for it that goes with every request. A ticket that comes a second time
   was read by somebody else: then everything ends. The other users of a computer can read the ticket in the list of what runs, so it is
-  only good for a program of the same user.
+  only good for a program of the same user: every connection of somebody else is closed before a word of it is read.
 - Without the key there is only the empty page. Every request has to name this address as its host and its origin, and is JSON sent
   with a header of its own, which no other page can do.
 - The page never says what runs. It gives the number of a question; the commands of that question are kept here, and `fix.py`
@@ -29,6 +29,7 @@ import shlex
 import shutil
 import socket
 import subprocess
+import sys
 import threading
 import time
 from collections.abc import Callable
@@ -40,6 +41,7 @@ from typing import Any
 from . import __version__, fix, judge, lang, plan, remote, schedule, words
 from . import page as report_page
 from .desk import Desk, choice, keep_choice, line
+from .hold import Hold
 from .job import Job, Talk, restart_needed
 from .lang import LANGUAGES, language, t
 from .plan import Step
@@ -52,6 +54,7 @@ OPENING = 30  # seconds until the window has to have come up
 CLOSED = 4  # seconds after which a window that has gone does not come back, as it does when it is loaded again
 ASLEEP = 1800  # the same for one that says nothing at all: a browser may put it to sleep
 LONGEST = 64 << 10  # bytes of a request
+MOST = 64  # connections at the same time; a browser needs six
 COLOURS = ("light", "dark", "auto")
 FILES = {"/": ("index.html", "text/html"), "/style.css": ("style.css", "text/css"), "/window.js": ("window.js", "text/javascript"), "/icon.svg": ("icon.svg", "image/svg+xml")}
 HEADERS = {
@@ -117,6 +120,8 @@ class Task:
     place: int = 0
     job: Job | None = None
     stuck: bool = False  # one has not ended well: go on with the rest?
+    rest: int = 0  # the number of this question, and since when it is there
+    since: float = 0.0
     over: bool = False
     go_on: threading.Event = dataclasses.field(default_factory=threading.Event)
     wanted: bool = False
@@ -188,20 +193,23 @@ class Window(Desk):
         self.changed()
         return self.after
 
+    def end_now(self) -> None:
+        """Ctrl-C or SIGTERM, at any moment."""
+        self.after = self.after or "closed"
+
     def working(self) -> bool:
         """Does an update still run?"""
         return bool(self.task and self.task.job and not self.task.job.over)
 
-    def close(self) -> None:
+    def close(self, hold: Hold | None = None) -> None:
         """An update that runs is not cut off: it ends without the window, and gets only the answers that change nothing."""
         self.after = self.after or "closed"
         for talk in (self.talk, self.task and self.task.job):
             if talk:
                 talk.leave()
-        if self.task:
-            self.task.go_on.set()
-            while not self.task.over:
-                time.sleep(0.05)
+        if task := self.task:
+            task.go_on.set()
+            (hold or Hold()).wait(lambda: task.over, lambda: task.job.terminal.interrupt() if task.job else None)
         time.sleep(0.3 if self.watching else 0)  # so that the page hears of it
         if self.serving:  # else it would wait for the end of what has never begun
             self.server.shutdown()
@@ -293,9 +301,10 @@ class Window(Desk):
                 task.states[n], task.outcomes[n] = job.state, [*job.outcome, *(("dim", x) for x in job.details if self.detailed)]
                 self.ended(group, task.names[n], job.state)
                 task.wanted = False
-                task.stuck = job.state != "good" and n + 1 < len(task.groups)
+                task.stuck = stuck = job.state != "good" and n + 1 < len(task.groups)
+                task.rest, task.since = self.next(), time.monotonic()
             self.changed()
-            if task.stuck and not self.after:
+            if stuck and not self.after:
                 task.go_on.wait()
                 task.go_on.clear()
             task.stuck = False
@@ -365,14 +374,14 @@ class Window(Desk):
 
     def do_answer(self, data: dict[str, Any]) -> None:
         """To a question of a program that runs."""
-        talk = self.talk or (self.task.job if self.task else None)
-        if not talk or not talk.question or not same(data, talk.number):
+        talk, number = self.talk or (self.task.job if self.task else None), data.get("number")
+        if not talk or type(number) is not int:
             return
         if isinstance(text := data.get("text"), str):
             if all(c.isprintable() for c in text):
-                talk.type(text)
-        elif talk.question.kind == "secret" or time.monotonic() - talk.asked_at >= PATIENCE:
-            talk.reply(data.get("yes") is True)
+                talk.type(number, text)
+        else:
+            talk.reply(number, data.get("yes") is True, PATIENCE)
 
     def do_stop(self, data: dict[str, Any]) -> None:
         """Ctrl-C, after the page has said what that can do."""
@@ -380,9 +389,11 @@ class Window(Desk):
             self.task.job.terminal.interrupt()
 
     def do_rest(self, data: dict[str, Any]) -> None:
-        if self.task and self.task.stuck:
-            self.task.wanted = data.get("yes") is True
-            self.task.go_on.set()
+        """After one that has not ended well. The answer is good for this one, not for the next that fails."""
+        task, yes = self.task, data.get("yes") is True
+        if task and task.stuck and same(data, task.rest) and (not yes or time.monotonic() - task.since >= PATIENCE):
+            task.wanted, task.stuck = yes, False
+            task.go_on.set()
 
     def do_finish(self, data: dict[str, Any]) -> None:
         if self.task and self.task.over:
@@ -576,7 +587,7 @@ class Window(Desk):
 
     def running(self, task: Task, log: bool) -> dict[str, Any]:
         job, seconds = task.job, 0
-        out: dict[str, Any] = {"number": task.number, "stuck": task.stuck, "over": task.over, "asked": None, "log": [], "share": None, "doing": "", "now": ""}
+        out: dict[str, Any] = {"number": task.number, "stuck": task.stuck, "rest": task.rest, "over": task.over, "asked": None, "log": [], "share": None, "doing": "", "now": ""}
         if job:
             seconds = int(time.monotonic() - job.started)
             out |= {"asked": self.asked(job), "log": [line(x) for x in job.log[-500:]] if log else [], "share": job.progress.share, "doing": f"{job.doing}   {seconds // 60}:{seconds % 60:02}",
@@ -599,23 +610,59 @@ class Window(Desk):
 # --- between the window and this program --------------------------------------------------------------
 
 
-CONNECTIONS = Path("/proc/net/tcp")
+CONNECTIONS = (Path("/proc/net/tcp"), Path("/proc/net/tcp6"))
 
 
-def _stranger(client: int, server: int) -> bool:
-    """Does the other end of this connection belong to another user of this computer? The system knows. (0: what brings a browser of Windows here.)"""
-    try:
-        rows = [x.split() for x in CONNECTIONS.read_text().splitlines()[1:]]
-    except OSError:
-        return False
-    ends = [f"0100007F:{port:04X}" for port in (client, server)]
-    return any(x[1:3] == ends and int(x[7]) not in (0, os.geteuid()) for x in rows if len(x) > 7)
+def _listed(raw: bytes, port: int) -> str:
+    """An address as these lists write it: every four bytes as one number of this processor."""
+    return "".join(f"{int.from_bytes(raw[i : i + 4], sys.byteorder):08X}" for i in range(0, len(raw), 4)) + f":{port:04X}"
+
+
+def _ours(client: tuple[str, int], server: tuple[str, int]) -> bool:
+    """
+    Is the other end of this connection a program of the same user? The system lists both ends with their users. A program can call from
+    any address that begins with 127, and also in the way of IPv6. Whoever has closed its end already is listed as root.
+
+    A browser of Windows is brought here by a program of root (0), or, if both share one network, by none that is listed here.
+    """
+    windows = bool(os.environ.get("WSL_DISTRO_NAME"))
+    ends = [[_listed(before + socket.inet_aton(host), port) for host, port in (client, server)] for before in (b"", b"\0" * 10 + b"\xff\xff")]
+    for wait in (0, 0.01, 0.03):  # the list is read in pieces, so a line can be missing once
+        time.sleep(wait)
+        try:
+            rows = [x.split() for path in CONNECTIONS if path.exists() for x in path.read_text().splitlines()[1:]]
+        except OSError:
+            return False
+        if found := [x for x in rows if len(x) > 7 and x[1:3] in ends]:
+            return all(x[3] == "01" and (int(x[7]) == os.geteuid() or windows and x[7] == "0") for x in found)
+    return windows
 
 
 class _Server(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = False
     window: Window
+
+    def __init__(self, *args: Any) -> None:
+        self.room = threading.Semaphore(MOST)
+        super().__init__(*args)
+
+    def verify_request(self, request: Any, client_address: Any) -> bool:
+        """Before anything is read, and before it gets a thread: else strangers could take all there are."""
+        return _ours(client_address, self.server_address[:2]) and self.room.acquire(blocking=False)  # type: ignore[arg-type]
+
+    def process_request(self, request: Any, client_address: Any) -> None:
+        try:
+            super().process_request(request, client_address)
+        except BaseException:  # there was no thread for it
+            self.room.release()
+            raise
+
+    def process_request_thread(self, request: Any, client_address: Any) -> None:
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self.room.release()
 
     def handle_error(self, request: Any, client_address: Any) -> None:
         """A window that closes in the middle of an answer is nothing to report."""
@@ -686,7 +733,7 @@ class _Handler(BaseHTTPRequestHandler):
             self.answer(400)
             return
         if data["what"] == "enter":
-            out = None if _stranger(self.client_address[1], self.server.server_address[1]) else self.enter(window, given)
+            out = self.enter(window, given)
         elif window.key and hmac.compare_digest(given.encode(), window.key.encode()):
             with window.change:
                 window.connections, self.counted = window.connections + (not self.counted), True

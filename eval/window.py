@@ -40,7 +40,7 @@ def use():
         if asked["kind"] == "secret":
             say("types the password")
             send("answer", number=asked["number"], text=password)
-        else:
+        elif asked["kind"] != "quiet":  # that one may only be at work
             yes = asked["kind"] == "yes" or asked["calm"] == "yes"
             say(f"{asked['title']} {[b for _, b in asked['lines']]} -> {asked['yes'] if yes else asked['no']}")
             send("answer", number=asked["number"], yes=yes)
@@ -50,7 +50,11 @@ def use():
         say(task["title"])
         if any(x["state"] == "bad" for x in task["items"]):
             say("the last lines: " + " | ".join(task["log"][-12:]))
-        send(*["finish"] if task["over"] else ["rest"], **{} if task["over"] else {"yes": True})
+        if task["over"]:
+            send("finish")
+        else:
+            time.sleep(1)
+            send("rest", number=task["rest"], yes=True)
     elif task:
         time.sleep(0.5)
     elif question:
