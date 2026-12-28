@@ -826,7 +826,9 @@ def use(address):
     while not (view := send("news")["view"])["ready"]: pass
     send("update"); send("yes", number=send("news")["view"]["question"]["number"])
     while True:
-        (here / "seen").write_text(str(send("news")["view"]["task"]["over"])); time.sleep(.1)
+        try: over = send("news")["view"]["task"]["over"]
+        except (OSError, http.client.HTTPException): return  # the window has ended. An error printed while Python ends too would abort it
+        (here / "seen").write_text(str(over)); time.sleep(.1)
 code = cli.run_window(cli.Client(), lambda tell: steps(), ())
 (here / "ended").write_text(str(code))
 """
